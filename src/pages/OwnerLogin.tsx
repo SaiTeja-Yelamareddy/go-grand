@@ -51,8 +51,8 @@ export const OwnerLogin: React.FC = () => {
           setErrorMsg('Invalid Login ID or Password');
         }
       }
-    } catch {
-      setErrorMsg('An error occurred during authentication. Please try again.');
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'An error occurred during authentication. Please try again.');
     } finally {
       setLoading(false);
     }

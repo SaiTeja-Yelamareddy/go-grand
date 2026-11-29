@@ -252,15 +252,20 @@ export async function loginOwner(loginId: string, pass: string): Promise<boolean
   if (!cleanId || !pass) return false;
 
   const backendUrl = getWhatsAppBackendUrl();
-  const res = await fetch(`${backendUrl}/api/auth/login`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      mode: 'owner',
-      identifier: cleanId,
-      password: pass,
-    }),
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${backendUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mode: 'owner',
+        identifier: cleanId,
+        password: pass,
+      }),
+    });
+  } catch {
+    throw new Error(`Unable to reach authentication server at ${backendUrl}. Please verify backend status and CORS configuration.`);
+  }
 
   if (res.status === 401 || res.status === 403) {
     return false;

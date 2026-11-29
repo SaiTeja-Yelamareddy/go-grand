@@ -48,6 +48,22 @@ export function createCorsOptions({ allowedOrigins = [], nodeEnv = process.env.N
   const normalizedSet = new Set(
     (allowedOrigins || []).map((o) => normalizeOrigin(o)).filter(Boolean)
   );
+  const vercelPreviewMatchers = [];
+
+  for (const origin of normalizedSet) {
+    try {
+      const parsed = new URL(origin);
+      if (parsed.protocol === 'https:' && parsed.hostname.endsWith('.vercel.app')) {
+        const projectPrefix = parsed.hostname.slice(0, -'.vercel.app'.length);
+        if (projectPrefix) {
+          const escaped = projectPrefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          vercelPreviewMatchers.push(new RegExp(`^https://${escaped}-[a-z0-9-]+\\.vercel\\.app$`, 'i'));
+        }
+      }
+    } catch {
+      // ignore invalid URL
+    }
+  }
 
   if (nodeEnv !== 'production') {
     for (const devOrigin of DEFAULT_DEV_ORIGINS) {
@@ -63,7 +79,10 @@ export function createCorsOptions({ allowedOrigins = [], nodeEnv = process.env.N
         return callback(null, true);
       }
       const normalized = normalizeOrigin(origin);
-      if (normalized && normalizedSet.has(normalized)) {
+      if (
+        normalized &&
+        (normalizedSet.has(normalized) || vercelPreviewMatchers.some((re) => re.test(normalized)))
+      ) {
         return callback(null, true);
       }
       return callback(null, false);

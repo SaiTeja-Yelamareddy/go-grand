@@ -846,6 +846,25 @@ async function runTests() {
     },
   });
   assert.equal(allowedOriginRes.headers.get('access-control-allow-origin'), 'https://gogrand.vercel.app');
+  const previewOriginRes = await invokeApp(app, {
+    method: 'OPTIONS',
+    path: '/api/auth/login',
+    headers: {
+      Origin: 'https://gogrand-git-staging-wa-e2ee-test.vercel.app',
+      'Access-Control-Request-Method': 'POST',
+      'Access-Control-Request-Headers': 'Content-Type',
+    },
+  });
+  assert.equal(previewOriginRes.headers.get('access-control-allow-origin'), 'https://gogrand-git-staging-wa-e2ee-test.vercel.app');
+  const spoofedVercelOriginRes = await invokeApp(app, {
+    method: 'OPTIONS',
+    path: '/api/auth/login',
+    headers: {
+      Origin: 'https://attacker-gogrand.vercel.app',
+      'Access-Control-Request-Method': 'POST',
+    },
+  });
+  assert.equal(spoofedVercelOriginRes.headers.get('access-control-allow-origin'), null);
   const rejectedOriginRes = await invokeApp(app, {
     method: 'OPTIONS',
     path: '/api/whatsapp/status',

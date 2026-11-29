@@ -439,7 +439,13 @@ export class WhatsAppSession extends EventEmitter {
     }
     const sent = await this.sock.sendMessage(jid, content);
     if (sent?.key?.id && sent.message) {
-      await storeSentMessage(this.store, this.id, sent.key.id, sent.message);
+      try {
+        await storeSentMessage(this.store, this.id, sent.key.id, sent.message);
+      } catch (err) {
+        // Message is already transmitted to WhatsApp and cached in sentMemory; do not turn
+        // a background DB upsert error into a failed-send exception that triggers duplicate resends.
+        console.warn(`[${this.id}] Warning persisting sent MsgID=${sent.key.id} to Supabase:`, err?.message || err);
+      }
     }
     return sent?.key?.id ?? null;
   }

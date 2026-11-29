@@ -8,10 +8,11 @@
     "node": ">=20"
   },
   "scripts": {
+    "postinstall": "node applyBaileysFixes.js",
     "start": "node index.js",
     "dev": "node --watch index.js",
     "test:whatsapp-persistence": "node testSupabaseAuth.js && node testSessionPersistence.js",
-    "test": "node testWhatsAppBackendReplacement.js && node testCombinedE2EERegression.js && node testSessionPersistenceMock.js && node testApiAuth.js && node testAccessControl.js && node testNotificationStatusContract.js && node testFrontendHealthContract.js"
+    "test": "node testWhatsAppBackendReplacement.js && node testCombinedE2EERegression.js && node testError479AndQueueRecovery.js && node testSessionPersistenceMock.js && node testApiAuth.js && node testAccessControl.js && node testNotificationStatusContract.js && node testFrontendHealthContract.js"
   },
   "dependencies": {
     "@cacheable/node-cache": "^1.7.6",

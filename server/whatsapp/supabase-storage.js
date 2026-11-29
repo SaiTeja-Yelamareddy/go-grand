@@ -247,17 +247,35 @@ export function createSupabaseWhatsAppStore(supabase, options = {}) {
         console.warn(`[SUPABASE STORE] Warning hydrating retry_counts for '${sessionId}':`, err?.message || err);
       }
 
-      // 4. Load idempotency requests
+      // 4. Load idempotency requests (resetting any stale 'processing' rows left by a prior restart)
       try {
         const rawIdem = await readSettingsRow(idemStoreKey(sessionId));
         idemBucket.clear();
+        let resetStaleProcessing = false;
         if (rawIdem && typeof rawIdem === 'object') {
           const cutoff = Date.now() - IDEMPOTENCY_TTL_MS;
           for (const [k, row] of Object.entries(rawIdem)) {
             if (row && Number(row.created_at || 0) >= cutoff) {
-              idemBucket.set(k, row);
+              if (row.status === 'processing') {
+                idemBucket.set(k, {
+                  ...row,
+                  status: 'failed',
+                  response_body: JSON.stringify({
+                    success: false,
+                    status: 'unconfirmed',
+                    error: 'Server restarted before delivery confirmation.',
+                  }),
+                  completed_at: Date.now(),
+                });
+                resetStaleProcessing = true;
+              } else {
+                idemBucket.set(k, row);
+              }
             }
           }
+        }
+        if (resetStaleProcessing) {
+          this.persistIdemMap(sessionId).catch(() => {});
         }
       } catch (err) {
         console.warn(`[SUPABASE STORE] Warning hydrating idempotency for '${sessionId}':`, err?.message || err);

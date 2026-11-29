@@ -142,6 +142,10 @@ export function createSupabaseWhatsAppStore(supabase, options = {}) {
       await detectAuthTable();
     },
 
+    isSessionHydrated(sessionId) {
+      return hydratedSessions.has(sessionId);
+    },
+
     async hydrateSession(sessionId) {
       await detectAuthTable();
       const authBucket = getBucket(authMemory, sessionId);
@@ -149,16 +153,34 @@ export function createSupabaseWhatsAppStore(supabase, options = {}) {
       const retryBucket = getBucket(retryMemory, sessionId);
       const idemBucket = getBucket(idemMemory, sessionId);
 
+      const fetchPaginated = async (opName, buildQuery) => {
+        const pageSize = 1000;
+        let offset = 0;
+        const all = [];
+        while (true) {
+          const page = await withDbRetry(opName, async () => {
+            let q = buildQuery();
+            if (typeof q.range === 'function') {
+              q = q.range(offset, offset + pageSize - 1);
+            }
+            const { data, error } = await q;
+            if (error) throw error;
+            return data || [];
+          });
+          all.push(...page);
+          if (page.length < pageSize || typeof buildQuery().range !== 'function') break;
+          offset += pageSize;
+        }
+        return all;
+      };
+
       // 1. Load all auth rows (creds + Signal keys + LID mappings) for session BEFORE socket init
       if (useFallbackAppSettings) {
         const prefix = `wa_auth:${sessionId}:`;
-        const rows = await withDbRetry(`hydrateAuth(${sessionId})`, async () => {
-          const { data, error } = await supabase
-            .from('app_settings')
-            .select('key, value')
-            .like('key', `${prefix}%`);
-          if (error) throw error;
-          return data || [];
+        const rows = await fetchPaginated(`hydrateAuth(${sessionId})`, () => {
+          let q = supabase.from('app_settings').select('key, value').like('key', `${prefix}%`);
+          if (typeof q.order === 'function') q = q.order('key', { ascending: true });
+          return q;
         });
         authBucket.clear();
         for (const row of rows) {
@@ -168,13 +190,10 @@ export function createSupabaseWhatsAppStore(supabase, options = {}) {
           }
         }
       } else {
-        const rows = await withDbRetry(`hydrateAuth(${sessionId})`, async () => {
-          const { data, error } = await supabase
-            .from(targetAuthTable)
-            .select('key_id, value')
-            .eq('session_id', sessionId);
-          if (error) throw error;
-          return data || [];
+        const rows = await fetchPaginated(`hydrateAuth(${sessionId})`, () => {
+          let q = supabase.from(targetAuthTable).select('key_id, value').eq('session_id', sessionId);
+          if (typeof q.order === 'function') q = q.order('key_id', { ascending: true });
+          return q;
         });
         authBucket.clear();
         for (const row of rows) {
@@ -187,13 +206,10 @@ export function createSupabaseWhatsAppStore(supabase, options = {}) {
       // 2. Load recent sent messages (<= 7d) into memory for instant getMessage retry response
       const sentPrefix = `wa_v7_msg:${sessionId}:`;
       try {
-        const msgRows = await withDbRetry(`hydrateSent(${sessionId})`, async () => {
-          const { data, error } = await supabase
-            .from('app_settings')
-            .select('key, value')
-            .like('key', `${sentPrefix}%`);
-          if (error) throw error;
-          return data || [];
+        const msgRows = await fetchPaginated(`hydrateSent(${sessionId})`, () => {
+          let q = supabase.from('app_settings').select('key, value').like('key', `${sentPrefix}%`);
+          if (typeof q.order === 'function') q = q.order('key', { ascending: true });
+          return q;
         });
         const cutoff = Date.now() - SENT_MESSAGE_TTL_MS;
         sentBucket.clear();
@@ -205,7 +221,7 @@ export function createSupabaseWhatsAppStore(supabase, options = {}) {
               const serialized =
                 typeof row.value.message === 'string'
                   ? row.value.message
-                  : JSON.stringify(row.value.message, BufferJSON.replacer);
+                  : JSON.stringify(row.value.message);
               sentBucket.set(msgId, { message: serialized, created_at: createdAt || Date.now() });
             }
           }

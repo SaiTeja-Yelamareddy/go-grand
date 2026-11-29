@@ -43,6 +43,7 @@ export class WhatsAppSession extends EventEmitter {
     this.stopped = false;
     this.connectPromise = null;
     this.reconnectTimer = null;
+    this.credsFlushPromise = Promise.resolve();
     this.generation = 0;
 
     this.lastConnectedAt = null;
@@ -177,6 +178,7 @@ export class WhatsAppSession extends EventEmitter {
     this.status = 'connecting';
     this._emitStatus();
 
+    await this.credsFlushPromise.catch(() => {});
     if (this.authHandle?.flushPendingWrites) {
       await this.authHandle.flushPendingWrites().catch(() => {});
     }
@@ -220,11 +222,6 @@ export class WhatsAppSession extends EventEmitter {
       logger: this.logger,
       printQRInTerminal: false,
       msgRetryCounterCache: this.msgRetryCounterCache,
-      markOnlineOnConnect: true,
-      syncFullHistory: false,
-      keepAliveIntervalMs: 25000,
-      connectTimeoutMs: 60000,
-      defaultQueryTimeoutMs: 60000,
       // Decision A: persistent sent-message store backing Baileys `getMessage`
       getMessage: async (key) => {
         if (!key?.id) return undefined;
@@ -241,10 +238,9 @@ export class WhatsAppSession extends EventEmitter {
     this.sock = nextSock;
 
     // Serialize creds.update writes sequentially so overlapping events never corrupt or lose saves
-    let credsQueue = Promise.resolve();
     nextSock.ev.on('creds.update', () => {
       if (currentGen !== this.generation || this.stopped) return;
-      credsQueue = credsQueue
+      this.credsFlushPromise = this.credsFlushPromise
         .then(() => auth.saveCreds())
         .catch((err) => {
           console.error(`[${this.id}] creds.update persistence failed:`, err?.message || err);
@@ -298,7 +294,7 @@ export class WhatsAppSession extends EventEmitter {
         this.status = loggedOut ? 'logged_out' : 'disconnected';
         this.sock = null;
 
-        await credsQueue.catch(() => {});
+        await this.credsFlushPromise.catch(() => {});
         await auth.flushPendingWrites().catch(() => {});
 
         console.log(
@@ -532,6 +528,7 @@ export class WhatsAppSession extends EventEmitter {
     this._clearReconnectTimer();
     this._teardownSocket(this.sock);
     this.sock = null;
+    await this.credsFlushPromise.catch(() => {});
     if (this.authHandle?.flushPendingWrites) {
       await this.authHandle.flushPendingWrites().catch(() => {});
     }

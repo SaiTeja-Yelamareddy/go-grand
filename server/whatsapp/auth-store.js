@@ -47,7 +47,8 @@ export async function usePersistentAuthState(store, sessionId) {
           for (const id of ids) {
             const key = `${type}-${id}`;
             let value = readData(key);
-            if (value === null && !store.getAuth(sessionId, key) && typeof store.fetchAuthFromDb === 'function') {
+            const hydrated = typeof store.isSessionHydrated === 'function' ? store.isSessionHydrated(sessionId) : false;
+            if (value === null && !hydrated && !store.getAuth(sessionId, key) && typeof store.fetchAuthFromDb === 'function') {
               const raw = await store.fetchAuthFromDb(sessionId, key);
               if (raw) {
                 value = JSON.parse(raw, BufferJSON.reviver);

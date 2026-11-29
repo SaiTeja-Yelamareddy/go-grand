@@ -261,13 +261,15 @@ async function runTests() {
   console.log('  ✅ Test 3 Passed: Concurrent DB writes serialize without data loss.');
 
   // 4. Decision A & B: getMessage retrieval + missing -> undefined + external RetryCounterCache across restart
+  const origMediaKey = Buffer.from('0123456789abcdef0123456789abcdef');
   await storeSentMessage(store2, 'go-grand-session', 'MSG_RECOVER_1', {
-    imageMessage: { caption: 'QR', mediaKey: Buffer.from('0123456789abcdef0123456789abcdef') },
+    imageMessage: { caption: 'QR', mediaKey: origMediaKey },
   });
   const store3 = createSupabaseWhatsAppStore(db);
   await store3.hydrateSession('go-grand-session');
   const recovered = await getSentMessage(store3, 'go-grand-session', 'MSG_RECOVER_1');
   assert.ok(Buffer.isBuffer(recovered.imageMessage.mediaKey));
+  assert.ok(recovered.imageMessage.mediaKey.equals(origMediaKey), 'Recovered mediaKey bytes must match original exactly');
   assert.equal(await getSentMessage(store3, 'go-grand-session', 'MISSING_ID'), undefined);
 
   const retryCache1 = createExternalRetryCache(store2, 'go-grand-session');

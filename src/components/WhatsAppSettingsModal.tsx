@@ -1,7 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { CheckCircle2, RefreshCw, LogOut, Send, Smartphone, AlertCircle, X, Server, Globe } from 'lucide-react';
-import { io, Socket } from 'socket.io-client';
+import type { Socket } from 'socket.io-client';
 import { getWhatsAppBackendUrl } from '../config/apiConfig';
+import { authenticatedFetch, getSupabaseAccessToken } from '../config/authConfig';
+import { createAuthenticatedWhatsAppSocket } from '../config/whatsappSocketClient';
 import { sendWhatsAppMessageViaBackend, classifyWhatsAppError } from '../utils/invoiceUtils';
 import { useNotifications } from './NotificationSystem';
 
@@ -24,7 +26,7 @@ const formatDisplayPhone = (rawNumber?: string | null) => {
 
 export const WhatsAppSettingsModal: React.FC<WhatsAppSettingsModalProps> = ({ isOpen, onClose }) => {
   const { notifyWhatsAppState } = useNotifications();
-  const [status, setStatus] = useState<'connecting' | 'qr_ready' | 'connected' | 'logged_out' | 'reconnecting' | 'error'>('connecting');
+  const [status, setStatus] = useState<'connecting' | 'qr_ready' | 'connected' | 'logged_out' | 'reconnecting' | 'disconnected' | 'error'>('connecting');
   const [connectedUser, setConnectedUser] = useState<string | null>(null);
   const [qrCode, setQrCode] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -70,7 +72,7 @@ export const WhatsAppSettingsModal: React.FC<WhatsAppSettingsModalProps> = ({ is
 
     try {
       console.log(`[WHATSAPP HEALTH] GET ${activeBackendUrl}/api/whatsapp/status`);
-      const res = await fetch(`${activeBackendUrl}/api/whatsapp/status`, {
+      const res = await authenticatedFetch(`${activeBackendUrl}/api/whatsapp/status`, {
         method: 'GET',
         signal: controller.signal,
       });
@@ -83,14 +85,16 @@ export const WhatsAppSettingsModal: React.FC<WhatsAppSettingsModalProps> = ({ is
         setServerOnline(true);
         if (data.connected) {
           setStatus('connected');
-          setConnectedUser(data.user);
+          setConnectedUser(data.user || null);
         } else if (data.qrCode) {
           setStatus('qr_ready');
           setQrCode(data.qrCode);
-        } else if (data.diagnostics?.last_disconnect_code === 401 || data.diagnostics?.last_disconnect_reason === 'Logged out') {
+        } else if (data.status === 'logged_out' || data.diagnostics?.last_disconnect_code === 401 || data.diagnostics?.last_disconnect_reason === 'Logged out') {
           setStatus('logged_out');
-        } else if (data.diagnostics?.reconnect_attempts > 0) {
+        } else if (data.status === 'reconnecting' || data.diagnostics?.reconnect_attempts > 0) {
           setStatus('reconnecting');
+        } else if (data.status === 'disconnected') {
+          setStatus('disconnected');
         } else if (data.isConnecting) {
           setStatus('connecting');
         } else {
@@ -113,7 +117,7 @@ export const WhatsAppSettingsModal: React.FC<WhatsAppSettingsModalProps> = ({ is
     setIsLoading(true);
     try {
       console.log(`[WHATSAPP HEALTH] POST ${activeBackendUrl}/api/whatsapp/connect`);
-      const res = await fetch(`${activeBackendUrl}/api/whatsapp/connect`, {
+      const res = await authenticatedFetch(`${activeBackendUrl}/api/whatsapp/connect`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ force: true }),
@@ -164,61 +168,78 @@ export const WhatsAppSettingsModal: React.FC<WhatsAppSettingsModalProps> = ({ is
     }
 
     let socket: Socket | null = null;
+    let disposeSocket: (() => void) | null = null;
+    let cancelled = false;
 
     fetchStatus();
 
-    try {
-      console.log(`[WHATSAPP SOCKET] Connecting to ${activeBackendUrl}`);
-      socket = io(activeBackendUrl, {
-        reconnectionAttempts: 5,
-        reconnectionDelay: 3000,
-        timeout: 12000,
-        transports: ['websocket', 'polling'],
-      });
-      socketRef.current = socket;
+    (async () => {
+      try {
+        const initialToken = await getSupabaseAccessToken();
+        if (cancelled || !initialToken) return;
 
-      socket.on('connect', () => {
-        console.log('[WHATSAPP SOCKET] Connected');
-        retryAttemptRef.current = 0;
-        clearRetryTimer();
-        setServerOnline(true);
-        fetchStatus(true);
-        // Automatically request fresh QR code immediately upon socket connection if unlinked
-        socket?.emit('request_qr');
-      });
-
-      socket.on('disconnect', () => {
-        console.log('[WHATSAPP SOCKET] Disconnected');
-        setServerOnline(false);
-        scheduleStatusRetry();
-      });
-
-      socket.on('qr', (data: { qrCode: string }) => {
-        setQrCode(data.qrCode);
-        setStatus('qr_ready');
-        setIsLoading(false);
-        setServerOnline(true);
-      });
-
-      socket.on('status', (data: { status: any; connected: boolean; user?: string; qrCode?: string }) => {
-        setServerOnline(true);
-        if (data.connected) {
-          setStatus('connected');
-          setConnectedUser(data.user || 'Linked Owner Account');
-          setQrCode(null);
-        } else if (data.qrCode) {
-          setStatus('qr_ready');
-          setQrCode(data.qrCode);
-        } else if (data.status) {
-          setStatus(data.status);
+        console.log(`[WHATSAPP SOCKET] Connecting to ${activeBackendUrl}`);
+        const client = createAuthenticatedWhatsAppSocket({
+          backendUrl: activeBackendUrl,
+          getToken: getSupabaseAccessToken,
+          onAuthFailure: () => setServerOnline(false),
+          reconnectionAttempts: 5,
+          reconnectionDelay: 3000,
+          timeout: 12000,
+          transports: ['websocket', 'polling'],
+        });
+        socket = client.socket;
+        disposeSocket = client.dispose;
+        if (cancelled) {
+          disposeSocket();
+          return;
         }
-        setIsLoading(false);
-      });
-    } catch {
-      setServerOnline(false);
-    }
+        socketRef.current = socket;
+
+        socket.on('connect', () => {
+          console.log('[WHATSAPP SOCKET] Connected');
+          retryAttemptRef.current = 0;
+          clearRetryTimer();
+          setServerOnline(true);
+          fetchStatus(true);
+          // Automatically request fresh QR code immediately upon socket connection if unlinked
+          socket?.emit('request_qr');
+        });
+
+        socket.on('disconnect', () => {
+          console.log('[WHATSAPP SOCKET] Disconnected');
+          setServerOnline(false);
+          scheduleStatusRetry();
+        });
+
+        socket.on('qr', (data: { qrCode: string }) => {
+          setQrCode(data.qrCode);
+          setStatus('qr_ready');
+          setIsLoading(false);
+          setServerOnline(true);
+        });
+
+        socket.on('status', (data: { status: any; connected: boolean; user?: string | null; qrCode?: string | null }) => {
+          setServerOnline(true);
+          if (data.connected) {
+            setStatus('connected');
+            setConnectedUser(data.user || null);
+            setQrCode(null);
+          } else if (data.qrCode) {
+            setStatus('qr_ready');
+            setQrCode(data.qrCode);
+          } else if (data.status) {
+            setStatus(data.status);
+          }
+          setIsLoading(false);
+        });
+      } catch {
+        setServerOnline(false);
+      }
+    })();
 
     return () => {
+      cancelled = true;
       clearRetryTimer();
       socketRef.current = null;
       if (socket) {
@@ -226,7 +247,9 @@ export const WhatsAppSettingsModal: React.FC<WhatsAppSettingsModalProps> = ({ is
         socket.off('disconnect');
         socket.off('qr');
         socket.off('status');
-        socket.disconnect();
+      }
+      if (disposeSocket) {
+        disposeSocket();
       }
     };
   }, [isOpen, activeBackendUrl]);
@@ -253,7 +276,7 @@ export const WhatsAppSettingsModal: React.FC<WhatsAppSettingsModalProps> = ({ is
     setConnectedUser(null);
     setQrCode(null);
     try {
-      const res = await fetch(`${activeBackendUrl}/api/whatsapp/logout`, { method: 'POST' });
+      const res = await authenticatedFetch(`${activeBackendUrl}/api/whatsapp/logout`, { method: 'POST' });
       if (res.ok) {
         // Immediately request fresh QR code via socket and backend trigger without waiting
         if (socketRef.current?.connected) {
@@ -463,7 +486,7 @@ export const WhatsAppSettingsModal: React.FC<WhatsAppSettingsModalProps> = ({ is
               <div className="flex items-center justify-between">
                 <div className="flex items-center space-x-2 text-emerald-700 dark:text-emerald-400 font-bold text-sm">
                   <CheckCircle2 className="w-5 h-5" />
-                  <span>Device Linked & Active</span>
+                  <span>WhatsApp Connected</span>
                 </div>
                 <button
                   onClick={handleLogout}
@@ -478,7 +501,7 @@ export const WhatsAppSettingsModal: React.FC<WhatsAppSettingsModalProps> = ({ is
                 <div>
                   <p className="text-[10px] uppercase font-bold text-slate-400">Linked Account</p>
                   <p className="text-sm font-extrabold text-slate-800 dark:text-slate-100">
-                    {formatDisplayPhone(connectedUser)}
+                    {connectedUser ? formatDisplayPhone(connectedUser) : 'Detecting connected number...'}
                   </p>
                 </div>
                 <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300">
@@ -514,7 +537,7 @@ export const WhatsAppSettingsModal: React.FC<WhatsAppSettingsModalProps> = ({ is
                     onClick={async () => {
                       setIsLoading(true);
                       try {
-                        await fetch(`${activeBackendUrl}/api/whatsapp/logout`, { method: 'POST' });
+                        await authenticatedFetch(`${activeBackendUrl}/api/whatsapp/logout`, { method: 'POST' });
                         await handleManualConnect();
                       } finally {
                         setIsLoading(false);
@@ -529,15 +552,22 @@ export const WhatsAppSettingsModal: React.FC<WhatsAppSettingsModalProps> = ({ is
                 <div className="py-8 space-y-3 flex flex-col items-center text-amber-500 dark:text-amber-400">
                   <RefreshCw className="w-8 h-8 animate-spin" />
                   <p className="text-xs font-medium">Reconnecting to WhatsApp...</p>
+                  <button
+                    type="button"
+                    onClick={handleManualConnect}
+                    className="mt-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-colors cursor-pointer"
+                  >
+                    Connect WhatsApp
+                  </button>
                 </div>
               ) : (
                 <div className="py-8 space-y-3 flex flex-col items-center text-slate-500 dark:text-slate-400">
-                  <RefreshCw className="w-8 h-8 animate-spin text-emerald-500" />
+                  <RefreshCw className={`w-8 h-8 text-emerald-500 ${status === 'connecting' ? 'animate-spin' : ''}`} />
                   <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                    Preparing WhatsApp Engine...
+                    {status === 'disconnected' ? 'WhatsApp Disconnected' : 'Preparing WhatsApp Engine...'}
                   </p>
                   <p className="text-[11px] text-slate-400 dark:text-slate-500 text-center max-w-xs">
-                    Generating a fresh QR code for pairing. Please hold on a moment...
+                    Click Connect WhatsApp to generate a fresh QR code for Linked Devices pairing.
                   </p>
                   <button
                     type="button"
@@ -552,10 +582,10 @@ export const WhatsAppSettingsModal: React.FC<WhatsAppSettingsModalProps> = ({ is
                         setIsLoading(false);
                       }
                     }}
-                    className="mt-2 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-xs font-semibold flex items-center space-x-1.5 transition-colors cursor-pointer"
+                    className="mt-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center space-x-1.5 transition-colors cursor-pointer"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
-                    <span>Instant Refresh QR</span>
+                    <span>Connect WhatsApp</span>
                   </button>
                 </div>
               )}

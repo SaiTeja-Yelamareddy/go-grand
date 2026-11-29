@@ -1,10 +1,12 @@
 import React, { createContext, useContext, useEffect, useState, useRef } from 'react';
-import { io, Socket } from 'socket.io-client';
+import type { Socket } from 'socket.io-client';
 import { getWhatsAppBackendUrl } from '../config/apiConfig';
+import { authenticatedFetch, getSupabaseAccessToken } from '../config/authConfig';
+import { createAuthenticatedWhatsAppSocket } from '../config/whatsappSocketClient';
 import { useNotifications } from '../components/NotificationSystem';
 
 interface WhatsAppContextType {
-  status: 'connecting' | 'qr_ready' | 'connected' | 'logged_out' | 'reconnecting' | 'error';
+  status: 'connecting' | 'qr_ready' | 'connected' | 'logged_out' | 'reconnecting' | 'disconnected' | 'error';
   connectedUser: string | null;
   qrCode: string | null;
   serverOnline: boolean;
@@ -17,7 +19,7 @@ interface WhatsAppContextType {
 const WhatsAppContext = createContext<WhatsAppContextType | null>(null);
 
 export const WhatsAppProvider: React.FC<React.PropsWithChildren> = ({ children }) => {
-  const [status, setStatus] = useState<'connecting' | 'qr_ready' | 'connected' | 'logged_out' | 'reconnecting' | 'error'>('connecting');
+  const [status, setStatus] = useState<'connecting' | 'qr_ready' | 'connected' | 'logged_out' | 'reconnecting' | 'disconnected' | 'error'>('connecting');
   const [connectedUser, setConnectedUser] = useState<string | null>(null);
   const [qrCode, setQrCode] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -57,7 +59,7 @@ export const WhatsAppProvider: React.FC<React.PropsWithChildren> = ({ children }
     const timeoutId = setTimeout(() => controller.abort(), 12000);
 
     try {
-      const res = await fetch(`${activeBackendUrl}/api/whatsapp/status`, {
+      const res = await authenticatedFetch(`${activeBackendUrl}/api/whatsapp/status`, {
         method: 'GET',
         signal: controller.signal,
       });
@@ -82,14 +84,16 @@ export const WhatsAppProvider: React.FC<React.PropsWithChildren> = ({ children }
 
         if (data.connected) {
           setStatus('connected');
-          setConnectedUser(data.user);
+          setConnectedUser(data.user || null);
         } else if (data.qrCode) {
           setStatus('qr_ready');
           setQrCode(data.qrCode);
-        } else if (data.diagnostics?.last_disconnect_code === 401 || data.diagnostics?.last_disconnect_reason === 'Logged out') {
+        } else if (data.status === 'logged_out' || data.diagnostics?.last_disconnect_code === 401 || data.diagnostics?.last_disconnect_reason === 'Logged out') {
           setStatus('logged_out');
-        } else if (data.diagnostics?.reconnect_attempts > 0) {
+        } else if (data.status === 'reconnecting' || data.diagnostics?.reconnect_attempts > 0) {
           setStatus('reconnecting');
+        } else if (data.status === 'disconnected') {
+          setStatus('disconnected');
         } else if (data.isConnecting) {
           setStatus('connecting');
         } else {
@@ -122,7 +126,7 @@ export const WhatsAppProvider: React.FC<React.PropsWithChildren> = ({ children }
   const handleManualConnect = async () => {
     setIsLoading(true);
     try {
-      const res = await fetch(`${activeBackendUrl}/api/whatsapp/connect`, { method: 'POST' });
+      const res = await authenticatedFetch(`${activeBackendUrl}/api/whatsapp/connect`, { method: 'POST' });
       if (res.ok) {
         const data = await res.json();
         setServerOnline(true);
@@ -146,7 +150,7 @@ export const WhatsAppProvider: React.FC<React.PropsWithChildren> = ({ children }
     if (!window.confirm('Are you sure you want to unlink your WhatsApp account?')) return;
     setIsLoading(true);
     try {
-      const res = await fetch(`${activeBackendUrl}/api/whatsapp/logout`, { method: 'POST' });
+      const res = await authenticatedFetch(`${activeBackendUrl}/api/whatsapp/logout`, { method: 'POST' });
       if (res.ok) {
         setStatus('connecting');
         setConnectedUser(null);
@@ -162,60 +166,80 @@ export const WhatsAppProvider: React.FC<React.PropsWithChildren> = ({ children }
   useEffect(() => {
     fetchStatus();
 
-    try {
-      const socket = io(activeBackendUrl, {
-        reconnectionAttempts: 5,
-        reconnectionDelay: 3000,
-        timeout: 12000,
-        transports: ['websocket', 'polling'],
-      });
-      socketRef.current = socket;
+    let cancelled = false;
+    let disposeSocket: (() => void) | null = null;
+    (async () => {
+      try {
+        const initialToken = await getSupabaseAccessToken();
+        if (cancelled || !initialToken) return;
 
-      socket.on('connect', () => {
-        retryAttemptRef.current = 0;
-        clearRetryTimer();
-        setServerOnline(true);
-        fetchStatus(true);
-      });
-
-      socket.on('disconnect', () => {
-        setServerOnline(false);
-        scheduleStatusRetry();
-      });
-
-      socket.on('qr', (data: { qrCode: string }) => {
-        setQrCode(data.qrCode);
-        setStatus('qr_ready');
-        setIsLoading(false);
-        setServerOnline(true);
-      });
-
-      socket.on('status', (data: { status: any; connected: boolean; user?: string; qrCode?: string }) => {
-        setServerOnline(true);
-        if (data.connected) {
-          setStatus('connected');
-          setConnectedUser(data.user || 'Linked Owner Account');
-          setQrCode(null);
-        } else if (data.qrCode) {
-          setStatus('qr_ready');
-          setQrCode(data.qrCode);
-        } else if (data.status) {
-          setStatus(data.status);
+        const client = createAuthenticatedWhatsAppSocket({
+          backendUrl: activeBackendUrl,
+          getToken: getSupabaseAccessToken,
+          onAuthFailure: () => setServerOnline(false),
+          reconnectionAttempts: 5,
+          reconnectionDelay: 3000,
+          timeout: 12000,
+          transports: ['websocket', 'polling'],
+        });
+        const socket = client.socket;
+        disposeSocket = client.dispose;
+        if (cancelled) {
+          disposeSocket();
+          return;
         }
-        setIsLoading(false);
-      });
-    } catch {
-      setServerOnline(false);
-    }
+        socketRef.current = socket;
+
+        socket.on('connect', () => {
+          retryAttemptRef.current = 0;
+          clearRetryTimer();
+          setServerOnline(true);
+          fetchStatus(true);
+        });
+
+        socket.on('disconnect', () => {
+          setServerOnline(false);
+          scheduleStatusRetry();
+        });
+
+        socket.on('qr', (data: { qrCode: string }) => {
+          setQrCode(data.qrCode);
+          setStatus('qr_ready');
+          setIsLoading(false);
+          setServerOnline(true);
+        });
+
+        socket.on('status', (data: { status: any; connected: boolean; user?: string | null; qrCode?: string | null }) => {
+          setServerOnline(true);
+          if (data.connected) {
+            setStatus('connected');
+            setConnectedUser(data.user || null);
+            setQrCode(null);
+          } else if (data.qrCode) {
+            setStatus('qr_ready');
+            setQrCode(data.qrCode);
+          } else if (data.status) {
+            setStatus(data.status);
+          }
+          setIsLoading(false);
+        });
+      } catch {
+        setServerOnline(false);
+      }
+    })();
 
     return () => {
+      cancelled = true;
       clearRetryTimer();
       if (socketRef.current) {
         socketRef.current.off('connect');
         socketRef.current.off('disconnect');
         socketRef.current.off('qr');
         socketRef.current.off('status');
-        socketRef.current.disconnect();
+        socketRef.current = null;
+      }
+      if (disposeSocket) {
+        disposeSocket();
       }
     };
   }, [activeBackendUrl]);

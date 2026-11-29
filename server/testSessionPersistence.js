@@ -3,7 +3,8 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import crypto from 'crypto';
 import { createClient } from '@supabase/supabase-js';
-import { useSupabaseAuthState } from './supabaseAuth.js';
+import { createSupabaseWhatsAppStore } from './whatsapp/supabase-storage.js';
+import { usePersistentAuthState } from './whatsapp/auth-store.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -11,8 +12,13 @@ const __dirname = path.dirname(__filename);
 dotenv.config({ path: path.join(__dirname, '../.env') });
 dotenv.config({ path: path.join(__dirname, '.env') });
 
-const supabaseUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || 'https://bpsnequgqdqofpsrcvne.supabase.co';
-const supabaseKey = process.env.SUPABASE_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY;
+const supabaseUrl = process.env.SUPABASE_URL;
+const supabaseKey = process.env.SUPABASE_KEY;
+
+if (!supabaseUrl || !supabaseKey) {
+  console.error('❌ [SESSION PERSISTENCE TEST] Missing required environment variables: SUPABASE_URL and SUPABASE_KEY must be set.');
+  process.exit(1);
+}
 
 const supabase = createClient(supabaseUrl, supabaseKey);
 
@@ -26,7 +32,7 @@ async function runSessionPersistenceTest() {
 
   // STEP 1: Initialize fresh credentials
   console.log('▶ STEP 1: Initialize session and generate credentials...');
-  const auth1 = await useSupabaseAuthState(supabase, testSessionId);
+  const auth1 = await usePersistentAuthState(createSupabaseWhatsAppStore(supabase), testSessionId);
   auth1.state.creds.me = { id: '918008195435:1@s.whatsapp.net', name: 'Go Grand Detailing' };
   auth1.state.creds.registered = true;
   auth1.state.creds.accountSyncCounter = 1;
@@ -54,7 +60,7 @@ async function runSessionPersistenceTest() {
 
   // STEP 4: Simulate Node.js Process Restart (new instance, zero in-memory cache)
   console.log('\n▶ STEP 4 & 5: Simulate Node.js Process Restart (reload from clean Supabase state)...');
-  const auth2 = await useSupabaseAuthState(supabase, testSessionId);
+  const auth2 = await usePersistentAuthState(createSupabaseWhatsAppStore(supabase), testSessionId);
   
   // STEP 6: Verify restored state
   console.log('\n▶ STEP 6: Verify restored credentials integrity across restart...');
@@ -81,7 +87,7 @@ async function runSessionPersistenceTest() {
 
   // STEP 9: Restart again and verify Signal keys retrieval
   console.log('\n▶ STEP 9: Second Process Restart - Verify Signal keys restored cleanly...');
-  const auth3 = await useSupabaseAuthState(supabase, testSessionId);
+  const auth3 = await usePersistentAuthState(createSupabaseWhatsAppStore(supabase), testSessionId);
   const fetchedKeys = await auth3.state.keys.get('pre-key', ['100']);
   
   if (!fetchedKeys['100'] || !Buffer.isBuffer(fetchedKeys['100'].keyPair.public)) {
@@ -100,7 +106,7 @@ async function runSessionPersistenceTest() {
 
   // Cleanup test session
   console.log('\n🧹 Cleaning up test session records...');
-  await auth3.clearAuthState();
+  await auth3.removeAll();
   console.log('  ✅ Cleanup complete.');
 
   console.log('\n===============================================================');

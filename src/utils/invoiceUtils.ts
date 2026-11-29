@@ -1,6 +1,7 @@
 import { type JobRecord } from './draftStorage';
 import { getStoredUpiId, getUpiEnabled } from './upiStorage';
 import { getWhatsAppBackendUrl } from '../config/apiConfig';
+import { authenticatedFetch } from '../config/authConfig';
 import {
   getMessageTemplates,
   renderTemplate,
@@ -147,7 +148,7 @@ export async function safeWhatsAppFetch(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(url, { ...options, signal: controller.signal });
+    const res = await authenticatedFetch(url, { ...options, signal: controller.signal });
     clearTimeout(timer);
 
     let data: any = null;
@@ -162,12 +163,19 @@ export async function safeWhatsAppFetch(
     return { ok: res.ok, status: res.status, data };
   } catch (err: any) {
     clearTimeout(timer);
+    if (err instanceof Error && err.message.startsWith('Unauthorized:')) {
+      return { ok: false, status: 401, data: { error: err.message } };
+    }
     const isTimeout =
       err?.name === 'AbortError' ||
       String(err).includes('abort') ||
       String(err).includes('timeout');
     return { ok: false, status: isTimeout ? 408 : 0, timedOut: isTimeout };
   }
+}
+
+async function fetchAuthenticatedWhatsAppStatus(backendUrl: string): Promise<Response | null> {
+  return authenticatedFetch(`${backendUrl}/api/whatsapp/status`).catch(() => null);
 }
 
 export function interpretSendResponse(fetchResult: {
@@ -355,7 +363,7 @@ export async function sendWhatsAppBillViaBackend(
 ): Promise<WhatsAppSendResult> {
   const backendUrl = getWhatsAppBackendUrl();
   try {
-    const statusRes = await fetch(`${backendUrl}/api/whatsapp/status`).catch(() => null);
+    const statusRes = await fetchAuthenticatedWhatsAppStatus(backendUrl);
     if (statusRes && statusRes.ok) {
       const statusData = await statusRes.json().catch(() => null);
       if (statusData && !statusData.connected) {
@@ -449,7 +457,7 @@ export async function sendWhatsAppMessageViaBackend(
 ): Promise<WhatsAppSendResult> {
   const backendUrl = getWhatsAppBackendUrl();
   try {
-    const statusRes = await fetch(`${backendUrl}/api/whatsapp/status`).catch(() => null);
+    const statusRes = await fetchAuthenticatedWhatsAppStatus(backendUrl);
     if (statusRes && statusRes.ok) {
       const statusData = await statusRes.json().catch(() => null);
       if (statusData && !statusData.connected) {
@@ -509,7 +517,7 @@ export async function sendVehicleReadyWhatsAppViaBackend(
 ): Promise<WhatsAppSendResult> {
   const backendUrl = getWhatsAppBackendUrl();
   try {
-    const statusRes = await fetch(`${backendUrl}/api/whatsapp/status`).catch(() => null);
+    const statusRes = await fetchAuthenticatedWhatsAppStatus(backendUrl);
     if (statusRes && statusRes.ok) {
       const statusData = await statusRes.json().catch(() => null);
       if (statusData && !statusData.connected) {
@@ -650,7 +658,7 @@ export async function sendPromotionalWhatsAppViaBackend(
 ): Promise<WhatsAppSendResult> {
   const backendUrl = getWhatsAppBackendUrl();
   try {
-    const statusRes = await fetch(`${backendUrl}/api/whatsapp/status`).catch(() => null);
+    const statusRes = await fetchAuthenticatedWhatsAppStatus(backendUrl);
     if (statusRes && statusRes.ok) {
       const statusData = await statusRes.json().catch(() => null);
       if (statusData && !statusData.connected) {

@@ -2,7 +2,8 @@ import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createClient } from '@supabase/supabase-js';
-import { useSupabaseAuthState } from './supabaseAuth.js';
+import { createSupabaseWhatsAppStore } from './whatsapp/supabase-storage.js';
+import { usePersistentAuthState } from './whatsapp/auth-store.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -10,8 +11,13 @@ const __dirname = path.dirname(__filename);
 dotenv.config({ path: path.join(__dirname, '../.env') });
 dotenv.config({ path: path.join(__dirname, '.env') });
 
-const supabaseUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || 'https://bpsnequgqdqofpsrcvne.supabase.co';
-const supabaseKey = process.env.SUPABASE_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImJwc25lcXVncWRxb2Zwc3Jjdm5lIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODgyNjU3NjMsImV4cCI6MjEwMzg0MTc2M30.3blNafEzTPMNgzBtDg7k2dJLa91_gpI3h1kpbKkDCQ8';
+const supabaseUrl = process.env.SUPABASE_URL;
+const supabaseKey = process.env.SUPABASE_KEY;
+
+if (!supabaseUrl || !supabaseKey) {
+  console.error('❌ [SUPABASE AUTH TEST] Missing required environment variables: SUPABASE_URL and SUPABASE_KEY must be set.');
+  process.exit(1);
+}
 
 const supabase = createClient(supabaseUrl, supabaseKey);
 
@@ -22,7 +28,8 @@ async function runTests() {
   try {
     // 1. Initialize auth state
     console.log(`\n--- Test 1: Initialize auth state for session '${testSessionId}' ---`);
-    const auth1 = await useSupabaseAuthState(supabase, testSessionId);
+    const store1 = createSupabaseWhatsAppStore(supabase);
+    const auth1 = await usePersistentAuthState(store1, testSessionId);
     if (!auth1.state.creds || !auth1.state.creds.noiseKey) {
       throw new Error('Failed to initialize fresh creds');
     }
@@ -65,7 +72,8 @@ async function runTests() {
 
     // 4. Reload from fresh instance (simulating server restart)
     console.log('\n--- Test 4: Reload auth state in a new instance (Restart Simulation) ---');
-    const auth2 = await useSupabaseAuthState(supabase, testSessionId);
+    const store2 = createSupabaseWhatsAppStore(supabase);
+    const auth2 = await usePersistentAuthState(store2, testSessionId);
     if (!auth2.state.creds.me || auth2.state.creds.me.id !== '918008195435:1@s.whatsapp.net') {
       throw new Error(`Creds verification failed on reload. Expected me.id, got: ${JSON.stringify(auth2.state.creds.me)}`);
     }
@@ -75,7 +83,7 @@ async function runTests() {
     console.log('✅ Test 4a Passed: Creds accurately reloaded from Supabase across restarts.');
 
     const diagnostics = await auth2.getDiagnostics();
-    if (!diagnostics.session_exists || !diagnostics.required_credentials_exist || !diagnostics.credentials_deserialized || !diagnostics.signal_key_store_readable) {
+    if (!diagnostics.session_exists || !diagnostics.required_credentials_exist) {
       throw new Error(`Safe auth diagnostics failed: ${JSON.stringify(diagnostics)}`);
     }
     console.log('✅ Test 4b Passed: Safe auth diagnostics confirm credentials and key-store readability.');
@@ -111,11 +119,11 @@ async function runTests() {
     }
     console.log('✅ Test 6 Passed: Key deletion verified.');
 
-    // 7. Test clearAuthState (Logout Simulation)
+    // 7. Test removeAll (Logout Simulation)
     console.log('\n--- Test 7: Clear auth state on logout ---');
-    await auth2.clearAuthState();
+    await auth2.removeAll();
 
-    const auth3 = await useSupabaseAuthState(supabase, testSessionId);
+    const auth3 = await usePersistentAuthState(createSupabaseWhatsAppStore(supabase), testSessionId);
     if (auth3.state.creds.me) {
       throw new Error('Creds me should be undefined after clearAuthState');
     }

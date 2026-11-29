@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Eye, EyeOff, ArrowLeft, AlertCircle } from 'lucide-react';
-import { loginOwner } from '../config/authConfig';
+import { loginOwner, consumeReauthNotice } from '../config/authConfig';
 import { checkRateLimit, recordFailedAttempt, resetRateLimit } from '../utils/rateLimiter';
 import { ThemeToggle } from '../components/ThemeToggle';
 
@@ -13,6 +13,13 @@ export const OwnerLogin: React.FC = () => {
   const [showPassword, setShowPassword] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    const notice = consumeReauthNotice();
+    if (notice) {
+      setErrorMsg(notice);
+    }
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

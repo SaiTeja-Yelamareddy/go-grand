@@ -4,15 +4,21 @@
   "description": "WhatsApp Linked Device engine for Go Grand Car Wash",
   "main": "index.js",
   "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "start": "node index.js",
     "dev": "node --watch index.js",
-    "test:whatsapp-persistence": "node testSupabaseAuth.js && node testSessionPersistence.js"
+    "test:whatsapp-persistence": "node testSupabaseAuth.js && node testSessionPersistence.js",
+    "test": "node testWhatsAppBackendReplacement.js && node testSessionPersistenceMock.js && node testApiAuth.js && node testAccessControl.js && node testNotificationStatusContract.js"
   },
   "dependencies": {
+    "@cacheable/node-cache": "^1.7.6",
+    "@hapi/boom": "^10.0.1",
     "@supabase/supabase-js": "^2.49.1",
-    "@whiskeysockets/baileys": "^6.7.16",
     "async-mutex": "^0.5.0",
+    "baileys": "7.0.0-rc13",
     "bcryptjs": "^3.0.3",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",

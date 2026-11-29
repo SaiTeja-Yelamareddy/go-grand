@@ -1,137 +1,157 @@
-import assert from 'assert';
-import { useSupabaseAuthState } from './supabaseAuth.js';
+import assert from 'node:assert/strict';
+import { createSupabaseWhatsAppStore } from './whatsapp/supabase-storage.js';
+import { usePersistentAuthState } from './whatsapp/auth-store.js';
 
-function createMockSupabase() {
-  const rows = [];
-
-  function query(table, operation = 'select') {
-    const filters = [];
-    let payload = null;
-    const builder = {
-      select() {
-        operation = 'select';
-        return builder;
-      },
-      limit() {
-        return builder;
-      },
-      eq(column, value) {
-        filters.push([column, value]);
-        return builder;
-      },
-      in(column, values) {
-        filters.push([column, values]);
-        return builder;
-      },
-      maybeSingle() {
-        return Promise.resolve(execute(true));
-      },
-      order() {
-        return builder;
-      },
-      upsert(nextPayload) {
-        payload = Array.isArray(nextPayload) ? nextPayload : [nextPayload];
-        for (const nextRow of payload) {
-          const index = rows.findIndex((row) =>
-            row.session_id === nextRow.session_id && row.key_id === nextRow.key_id
-          );
-          if (index >= 0) rows[index] = nextRow;
-          else rows.push(nextRow);
-        }
-        return Promise.resolve({ data: payload, error: null });
-      },
-      delete() {
-        operation = 'delete';
-        return builder;
-      },
-      then(resolve, reject) {
-        return Promise.resolve(execute(false)).then(resolve, reject);
-      },
-    };
-
-    function execute(single) {
-      if (operation === 'delete') {
-        for (let i = rows.length - 1; i >= 0; i -= 1) {
-          if (filters.every(([column, value]) => Array.isArray(value) ? value.includes(rows[i][column]) : rows[i][column] === value)) {
-            rows.splice(i, 1);
-          }
-        }
-        return { data: null, error: null };
-      }
-
-      const matched = rows.filter((row) =>
-        filters.every(([column, value]) => Array.isArray(value) ? value.includes(row[column]) : row[column] === value)
-      );
-      return {
-        data: single ? (matched[0] || null) : matched,
-        error: null,
-      };
-    }
-
-    return builder;
-  }
+function createMockSupabase({ fallbackToAppSettings = false } = {}) {
+  const authRows = new Map();
+  const appSettings = new Map();
 
   return {
+    _authRows: authRows,
+    _appSettings: appSettings,
     from(table) {
-      return {
+      let op = 'select';
+      const eqFilters = [];
+      let inFilter = null;
+      let likeFilter = null;
+      let gteVal = null;
+      let ltVal = null;
+
+      const builder = {
         select() {
-          return query(table);
+          op = 'select';
+          return builder;
+        },
+        limit() {
+          if (table === 'whatsapp_auth_state' && fallbackToAppSettings) {
+            return Promise.resolve({
+              data: null,
+              error: { code: 'PGRST205', message: "Could not find the table 'public.whatsapp_auth_state'" },
+            });
+          }
+          return Promise.resolve({ data: [], error: null });
+        },
+        eq(col, val) {
+          eqFilters.push([col, val]);
+          return builder;
+        },
+        in(col, vals) {
+          inFilter = [col, vals];
+          return builder;
+        },
+        like(col, pat) {
+          likeFilter = [col, pat];
+          return builder;
+        },
+        gte(_col, val) {
+          gteVal = val;
+          return builder;
+        },
+        lt(_col, val) {
+          ltVal = val;
+          return builder;
+        },
+        maybeSingle() {
+          if (table === 'app_settings') {
+            const key = eqFilters.find(([c]) => c === 'key')?.[1];
+            const val = key && appSettings.has(key) ? { value: JSON.parse(JSON.stringify(appSettings.get(key))) } : null;
+            return Promise.resolve({ data: val, error: null });
+          }
+          const sid = eqFilters.find(([c]) => c === 'session_id')?.[1];
+          const kid = eqFilters.find(([c]) => c === 'key_id')?.[1];
+          const row = authRows.get(`${sid}::${kid}`) || null;
+          return Promise.resolve({ data: row ? JSON.parse(JSON.stringify(row)) : null, error: null });
         },
         upsert(payload) {
-          return query(table).upsert(payload);
+          const rows = Array.isArray(payload) ? payload : [payload];
+          if (table === 'app_settings') {
+            for (const r of rows) appSettings.set(r.key, JSON.parse(JSON.stringify(r.value)));
+          } else {
+            for (const r of rows) authRows.set(`${r.session_id}::${r.key_id}`, JSON.parse(JSON.stringify(r)));
+          }
+          return Promise.resolve({ data: rows, error: null });
         },
         delete() {
-          return query(table, 'delete');
+          op = 'delete';
+          return builder;
+        },
+        then(resolve, reject) {
+          if (op === 'delete') {
+            if (table === 'app_settings') {
+              if (inFilter) {
+                for (const k of inFilter[1]) appSettings.delete(k);
+              } else if (gteVal !== null && ltVal !== null) {
+                for (const k of Array.from(appSettings.keys())) {
+                  if (k >= gteVal && k < ltVal) appSettings.delete(k);
+                }
+              }
+            } else {
+              const sid = eqFilters.find(([c]) => c === 'session_id')?.[1];
+              if (inFilter) {
+                for (const k of inFilter[1]) authRows.delete(`${sid}::${k}`);
+              } else if (sid) {
+                for (const key of Array.from(authRows.keys())) {
+                  if (key.startsWith(`${sid}::`)) authRows.delete(key);
+                }
+              }
+            }
+            return Promise.resolve({ data: null, error: null }).then(resolve, reject);
+          }
+
+          if (table === 'app_settings') {
+            let matched = [];
+            if (likeFilter) {
+              const prefix = likeFilter[1].replace(/%$/, '');
+              matched = Array.from(appSettings.entries())
+                .filter(([k]) => k.startsWith(prefix))
+                .map(([k, v]) => ({ key: k, value: JSON.parse(JSON.stringify(v)) }));
+            }
+            return Promise.resolve({ data: matched, error: null, count: matched.length }).then(resolve, reject);
+          }
+
+          const sid = eqFilters.find(([c]) => c === 'session_id')?.[1];
+          const matched = Array.from(authRows.values())
+            .filter((r) => !sid || r.session_id === sid)
+            .map((r) => JSON.parse(JSON.stringify(r)));
+          return Promise.resolve({ data: matched, error: null, count: matched.length }).then(resolve, reject);
         },
       };
+      return builder;
     },
-    rows,
   };
 }
 
-const supabase = createMockSupabase();
-const sessionId = 'mock-session';
+for (const mode of [{ fallbackToAppSettings: false }, { fallbackToAppSettings: true }]) {
+  const db = createMockSupabase(mode);
+  const store = createSupabaseWhatsAppStore(db);
+  const sessionId = 'go-grand-session';
 
-const first = await useSupabaseAuthState(supabase, sessionId);
-first.state.creds.me = { id: 'mock-user', name: 'Go Grand' };
-first.state.creds.registered = true;
-await first.saveCreds();
+  const first = await usePersistentAuthState(store, sessionId);
+  first.state.creds.me = { id: '919876543210:1@s.whatsapp.net', name: 'Go Grand' };
+  first.state.creds.registered = true;
+  await first.saveCreds();
 
-await first.state.keys.set({
-  'session': {
-    'mock-contact:0@s.whatsapp.net': { sessionData: 'test-session-data' },
-  },
-  'pre-key': {
-    '1': {
-      keyPair: {
-        public: Buffer.from('public-key'),
-        private: Buffer.from('private-key'),
-      },
+  await first.state.keys.set({
+    session: { '919111222333.0': { sessionData: 'test-session-data' } },
+    'pre-key': {
+      '1': { keyPair: { public: Buffer.from('public-key'), private: Buffer.from('private-key') } },
     },
-  },
-});
+  });
 
-const restarted = await useSupabaseAuthState(supabase, sessionId);
-assert.equal(restarted.hasValidCreds, true, 'valid credentials should survive restart');
-assert.equal(restarted.state.creds.me.id, 'mock-user', 'credentials should reload after restart');
-const restoredKeys = await restarted.state.keys.get('pre-key', ['1']);
-assert.equal(Buffer.isBuffer(restoredKeys['1'].keyPair.public), true, 'BufferJSON should restore Buffers');
-assert.equal(restoredKeys['1'].keyPair.public.toString(), 'public-key');
-const restoredSession = await restarted.state.keys.get('session', ['mock-contact:0@s.whatsapp.net']);
-assert.equal(restoredSession['mock-contact:0@s.whatsapp.net']?.sessionData, 'test-session-data', 'pairwise session should survive restart');
+  // Simulate process restart with a fresh store instance
+  const storeAfterRestart = createSupabaseWhatsAppStore(db);
+  const restarted = await usePersistentAuthState(storeAfterRestart, sessionId);
+  assert.equal(restarted.hasValidCreds, true);
+  assert.equal(restarted.state.creds.me.id, '919876543210:1@s.whatsapp.net');
+  const restoredKeys = await restarted.state.keys.get('pre-key', ['1']);
+  assert.equal(Buffer.isBuffer(restoredKeys['1'].keyPair.public), true);
+  assert.equal(restoredKeys['1'].keyPair.public.toString(), 'public-key');
+  const restoredSession = await restarted.state.keys.get('session', ['919111222333.0']);
+  assert.equal(restoredSession['919111222333.0']?.sessionData, 'test-session-data');
 
-restarted.state.creds.accountSyncCounter = 2;
-await restarted.saveCreds();
-const updated = await useSupabaseAuthState(supabase, sessionId);
-assert.equal(updated.state.creds.accountSyncCounter, 2, 'credential updates should persist');
+  await restarted.removeAll();
+  const afterLogout = await usePersistentAuthState(createSupabaseWhatsAppStore(db), sessionId);
+  assert.equal(afterLogout.hasValidCreds, false);
+}
 
-// A simulated temporary disconnect/reconnect does not clear persisted state.
-const afterReconnect = await useSupabaseAuthState(supabase, sessionId);
-assert.equal(afterReconnect.hasValidCreds, true, 'temporary reconnect should not require QR');
-assert.equal(supabase.rows.length > 0, true, 'session records remain available until explicit logout');
-
-await afterReconnect.clearAuthState();
-const afterLogout = await useSupabaseAuthState(supabase, sessionId);
-assert.equal(afterLogout.hasValidCreds, false, 'explicit logout should clear the session');
-
-console.log('MOCK SESSION PERSISTENCE TEST PASSED');
+console.log('MOCK SESSION PERSISTENCE TEST PASSED (primary + app_settings fallback)');

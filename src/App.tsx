@@ -17,7 +17,7 @@ import { getStaffProfiles } from './utils/staffStorage';
 import { syncServiceSectionsFromSupabase } from './utils/serviceStorage';
 import { syncUpiSettingsFromSupabase } from './utils/upiStorage';
 import { syncMessageTemplatesFromSupabase } from './utils/templateStorage';
-import { syncOwnerCredentialsFromSupabase } from './config/authConfig';
+import { syncOwnerCredentialsFromSupabase, reconcileActiveSession } from './config/authConfig';
 import { NotificationProvider } from './components/NotificationSystem';
 import { WhatsAppHealthCheck } from './components/WhatsAppHealthCheck';
 
@@ -26,6 +26,7 @@ export function App() {
 
   useEffect(() => {
     initTheme();
+    reconcileActiveSession().catch(() => {});
 
     // Background sync data from Supabase
     syncJobsFromSupabase().catch(() => {});

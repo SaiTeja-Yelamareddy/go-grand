@@ -1,6 +1,7 @@
 import bcrypt from 'bcryptjs';
 import { supabase, isSupabaseConfigured } from '../config/supabaseClient';
-import { isOwnerAuthenticated } from '../config/authConfig';
+import { isOwnerAuthenticated, waitForPendingSignOut } from '../config/authConfig';
+import { getWhatsAppBackendUrl } from '../config/apiConfig';
 
 export interface StaffProfile {
   id: string;
@@ -354,114 +355,66 @@ export async function authenticateStaff(
   const GENERIC_ERROR = 'Invalid username/phone or password.';
 
   const rawInput = phoneOrUsername.trim();
-  const cleanDigits = rawInput.replace(/\D/g, '');
-  const trimmedInput = rawInput.toLowerCase();
-
   if (!rawInput || !plainPassword) {
     return { success: false, error: GENERIC_ERROR };
   }
 
-  // 1. Direct Cloud DB authentication
-  if (isSupabaseConfigured() && supabase) {
-    try {
-      const conditions: string[] = [
-        `phone_number.ilike.%${trimmedInput}%`,
-        `staff_name.ilike.%${trimmedInput}%`,
-      ];
-      if (cleanDigits && cleanDigits.length >= 4) {
-        conditions.push(`phone_number.ilike.%${cleanDigits}%`);
-      }
-
-      const { data, error } = await supabase
-        .from('staff_profiles')
-        .select('*')
-        .or(conditions.join(','))
-        .limit(10);
-
-      if (!error && Array.isArray(data) && data.length > 0) {
-        const matched = data.find((row: any) => {
-          const rPhone = String(row.phone_number || '').toLowerCase().trim();
-          const rDigits = rPhone.replace(/\D/g, '');
-          const rName = String(row.staff_name || '').toLowerCase().trim();
-          return (
-            rPhone === trimmedInput ||
-            rName === trimmedInput ||
-            (cleanDigits && rDigits && rDigits === cleanDigits) ||
-            (cleanDigits.length === 10 && rDigits.endsWith(cleanDigits))
-          );
-        });
-
-        if (matched) {
-          const staff: StaffProfile = {
-            id: String(matched.id || ''),
-            user_id: matched.user_id,
-            staff_name: String(matched.staff_name || ''),
-            phone_number: String(matched.phone_number || ''),
-            password_hash: String(matched.password_hash || ''),
-            role: matched.role || 'STAFF',
-            active: matched.active !== undefined ? Boolean(matched.active) : true,
-            created_at: matched.created_at || new Date().toISOString(),
-            updated_at: matched.updated_at || new Date().toISOString(),
-          };
-
-          if (!staff.active) {
-            return { success: false, error: 'Your staff account has been disabled. Please contact the Owner.' };
-          }
-
-          const { valid, needsUpgrade } = await verifyPassword(plainPassword, staff.password_hash);
-          if (valid) {
-            // Auto-upgrade legacy hash to bcrypt in background
-            if (needsUpgrade) {
-              updateStaffProfile(staff.id, { password: plainPassword }).catch(() => {});
-            }
-
-            const localList = getLocalStaffProfiles();
-            if (!localList.some((s) => s.id === staff.id)) {
-              saveLocalStaffProfiles([...localList, staff]);
-            }
-            return { success: true, staff };
-          }
-
-          return { success: false, error: GENERIC_ERROR };
-        }
-      }
-    } catch (err) {
-      console.warn('Supabase auth query failed, using local store:', err);
-    }
-  }
-
-  // 2. Local storage fallback
-  const allStaff = getLocalStaffProfiles();
-  const found = allStaff.find((s) => {
-    const sPhone = s.phone_number.toLowerCase().trim();
-    const sDigits = sPhone.replace(/\D/g, '');
-    const sName = s.staff_name.toLowerCase().trim();
-
-    return (
-      sPhone === trimmedInput ||
-      sName === trimmedInput ||
-      (cleanDigits && sDigits && sDigits === cleanDigits) ||
-      (cleanDigits.length === 10 && sDigits.endsWith(cleanDigits))
-    );
+  const backendUrl = getWhatsAppBackendUrl();
+  const res = await fetch(`${backendUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      mode: 'staff',
+      identifier: rawInput,
+      password: plainPassword,
+    }),
   });
 
-  if (!found) {
-    return { success: false, error: GENERIC_ERROR };
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.success || !data?.session?.access_token || !data?.session?.refresh_token || !data?.staff) {
+    return {
+      success: false,
+      error: data?.error || GENERIC_ERROR,
+    };
   }
 
-  if (!found.active) {
-    return { success: false, error: 'Your staff account has been disabled. Please contact the Owner.' };
+  if (!isSupabaseConfigured() || !supabase) {
+    return {
+      success: false,
+      error: 'Supabase Auth client is not configured.',
+    };
   }
 
-  const { valid, needsUpgrade } = await verifyPassword(plainPassword, found.password_hash);
-  if (valid) {
-    if (needsUpgrade) {
-      updateStaffProfile(found.id, { password: plainPassword }).catch(() => {});
-    }
-    return { success: true, staff: found };
+  await waitForPendingSignOut();
+
+  const { error: sessionErr } = await supabase.auth.setSession({
+    access_token: data.session.access_token,
+    refresh_token: data.session.refresh_token,
+  });
+  if (sessionErr) {
+    return {
+      success: false,
+      error: 'Failed to establish authenticated session.',
+    };
   }
 
-  return { success: false, error: GENERIC_ERROR };
+  const staff: StaffProfile = {
+    id: String(data.staff.id || ''),
+    user_id: data.staff.user_id,
+    staff_name: String(data.staff.staff_name || ''),
+    phone_number: String(data.staff.phone_number || ''),
+    password_hash: '',
+    role: data.staff.role === 'OWNER' ? 'OWNER' : 'STAFF',
+    active: data.staff.active !== undefined ? Boolean(data.staff.active) : true,
+    created_at: data.staff.created_at || new Date().toISOString(),
+    updated_at: data.staff.updated_at || new Date().toISOString(),
+  };
+
+  const localList = getLocalStaffProfiles();
+  if (!localList.some((s) => s.id === staff.id)) {
+    saveLocalStaffProfiles([...localList, staff]);
+  }
+  return { success: true, staff };
 }
 
 // ==========================================

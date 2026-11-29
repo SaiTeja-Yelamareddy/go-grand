@@ -91,7 +91,7 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = ({
 
   const currentItems = mode === 'owner' ? ownerItems : staffItems;
 
-  const handleClick = (item: MenuItem) => {
+  const handleClick = async (item: MenuItem) => {
     if (item.action === 'upi') {
       onClose();
       setIsUpiModalOpen(true);
@@ -107,9 +107,9 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = ({
     } else if (item.action === 'logout') {
       onClose();
       if (mode === 'owner') {
-        logoutOwner();
+        await logoutOwner();
       } else {
-        logoutStaff();
+        await logoutStaff();
       }
       navigate('/');
     } else if (item.path) {

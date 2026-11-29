@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { X, Database, HardDrive, ShieldCheck, AlertTriangle, Cloud, CheckCircle, RefreshCw } from 'lucide-react';
 import { getWhatsAppBackendUrl } from '../config/apiConfig';
+import { authenticatedFetch } from '../config/authConfig';
 import { isSupabaseConfigured, supabase } from '../config/supabaseClient';
 
 interface DatabaseStorageModalProps {
@@ -92,11 +93,7 @@ export const DatabaseStorageModal: React.FC<DatabaseStorageModalProps> = ({ isOp
     const backendUrl = getWhatsAppBackendUrl();
 
     try {
-      const res = await fetch(`${backendUrl}/api/database/usage`, {
-        headers: {
-          'x-user-role': 'OWNER',
-        },
-      });
+      const res = await authenticatedFetch(`${backendUrl}/api/database/usage`);
 
       if (!res.ok) {
         throw new Error(`Server returned HTTP ${res.status}`);
@@ -131,11 +128,8 @@ export const DatabaseStorageModal: React.FC<DatabaseStorageModalProps> = ({ isOp
     const backendUrl = getWhatsAppBackendUrl();
 
     try {
-      const res = await fetch(`${backendUrl}/api/database/backup`, {
+      const res = await authenticatedFetch(`${backendUrl}/api/database/backup`, {
         method: 'POST',
-        headers: {
-          'x-user-role': 'OWNER',
-        },
       });
 
       const json = await res.json();

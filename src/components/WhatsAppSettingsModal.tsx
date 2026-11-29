@@ -1,7 +1,11 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { CheckCircle2, RefreshCw, LogOut, Send, Smartphone, AlertCircle, X, Server, Globe } from 'lucide-react';
 import type { Socket } from 'socket.io-client';
-import { getWhatsAppBackendUrl } from '../config/apiConfig';
+import {
+  getWhatsAppBackendUrl,
+  probeWhatsAppBackendHealth,
+  WHATSAPP_STATUS_TIMEOUT_MS,
+} from '../config/apiConfig';
 import { authenticatedFetch, getSupabaseAccessToken } from '../config/authConfig';
 import { createAuthenticatedWhatsAppSocket } from '../config/whatsappSocketClient';
 import { sendWhatsAppMessageViaBackend, classifyWhatsAppError } from '../utils/invoiceUtils';
@@ -31,6 +35,7 @@ export const WhatsAppSettingsModal: React.FC<WhatsAppSettingsModalProps> = ({ is
   const [qrCode, setQrCode] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [serverOnline, setServerOnline] = useState<boolean>(false);
+  const [authRequiredNotice, setAuthRequiredNotice] = useState<string | null>(null);
   const [testPhone, setTestPhone] = useState<string>('');
   const [testMessage, setTestMessage] = useState<string>('Hello from Go Grand Car Wash! 🚗');
   const [sendingTest, setSendingTest] = useState<boolean>(false);
@@ -68,47 +73,89 @@ export const WhatsAppSettingsModal: React.FC<WhatsAppSettingsModalProps> = ({ is
   const fetchStatus = async (automaticRetry = false) => {
     if (!automaticRetry) setIsLoading(true);
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 12000);
+    const timeoutId = setTimeout(() => controller.abort(), WHATSAPP_STATUS_TIMEOUT_MS);
 
     try {
-      console.log(`[WHATSAPP HEALTH] GET ${activeBackendUrl}/api/whatsapp/status`);
-      const res = await authenticatedFetch(`${activeBackendUrl}/api/whatsapp/status`, {
-        method: 'GET',
-        signal: controller.signal,
-      });
-      clearTimeout(timeoutId);
+      const token = await getSupabaseAccessToken().catch(() => null);
+      let statusCode: number | undefined;
 
-      if (res.ok) {
-        const data = await res.json();
+      if (token) {
+        console.log(`[WHATSAPP HEALTH] GET ${activeBackendUrl}/api/whatsapp/status`);
+        const res = await authenticatedFetch(`${activeBackendUrl}/api/whatsapp/status`, {
+          method: 'GET',
+          signal: controller.signal,
+        });
+        statusCode = res.status;
+
+        if (res.ok) {
+          const data = await res.json();
+          retryAttemptRef.current = 0;
+          clearRetryTimer();
+          setServerOnline(true);
+          setAuthRequiredNotice(null);
+          if (data.connected) {
+            setStatus('connected');
+            setConnectedUser(data.user || null);
+          } else if (data.qrCode) {
+            setStatus('qr_ready');
+            setQrCode(data.qrCode);
+          } else if (data.status === 'logged_out' || data.diagnostics?.last_disconnect_code === 401 || data.diagnostics?.last_disconnect_reason === 'Logged out') {
+            setStatus('logged_out');
+          } else if (data.status === 'reconnecting' || data.diagnostics?.reconnect_attempts > 0) {
+            setStatus('reconnecting');
+          } else if (data.status === 'disconnected') {
+            setStatus('disconnected');
+          } else if (data.isConnecting) {
+            setStatus('connecting');
+          } else {
+            setStatus('connecting');
+          }
+          return;
+        }
+      }
+
+      // Public /api/whatsapp/health fallback distinguishes offline vs unauthenticated/transient status errors
+      const health = await probeWhatsAppBackendHealth(activeBackendUrl);
+      if (health.online) {
         retryAttemptRef.current = 0;
         clearRetryTimer();
         setServerOnline(true);
-        if (data.connected) {
+        if (health.whatsappConnected) {
           setStatus('connected');
-          setConnectedUser(data.user || null);
-        } else if (data.qrCode) {
-          setStatus('qr_ready');
-          setQrCode(data.qrCode);
-        } else if (data.status === 'logged_out' || data.diagnostics?.last_disconnect_code === 401 || data.diagnostics?.last_disconnect_reason === 'Logged out') {
-          setStatus('logged_out');
-        } else if (data.status === 'reconnecting' || data.diagnostics?.reconnect_attempts > 0) {
-          setStatus('reconnecting');
-        } else if (data.status === 'disconnected') {
-          setStatus('disconnected');
-        } else if (data.isConnecting) {
-          setStatus('connecting');
+          setConnectedUser(health.user || null);
         } else {
-          setStatus('connecting');
+          setStatus('disconnected');
+        }
+        if (!token || statusCode === 401) {
+          setAuthRequiredNotice(
+            'Cloud backend is online, but Owner sign-in verification expired or is missing. Sign in again to manage QR or send messages.'
+          );
+        } else {
+          setAuthRequiredNotice(null);
         }
       } else {
         setServerOnline(false);
+        setAuthRequiredNotice(null);
         scheduleStatusRetry();
       }
     } catch (err) {
-      console.warn('[WHATSAPP HEALTH] Check failed or timed out:', err);
-      setServerOnline(false);
-      scheduleStatusRetry();
+      console.warn('[WHATSAPP HEALTH] Status check failed; probing /api/whatsapp/health:', err);
+      const health = await probeWhatsAppBackendHealth(activeBackendUrl);
+      if (health.online) {
+        retryAttemptRef.current = 0;
+        clearRetryTimer();
+        setServerOnline(true);
+        if (health.whatsappConnected) {
+          setStatus('connected');
+          setConnectedUser(health.user || null);
+        }
+      } else {
+        setServerOnline(false);
+        setAuthRequiredNotice(null);
+        scheduleStatusRetry();
+      }
     } finally {
+      clearTimeout(timeoutId);
       setIsLoading(false);
     }
   };
@@ -116,6 +163,11 @@ export const WhatsAppSettingsModal: React.FC<WhatsAppSettingsModalProps> = ({ is
   const handleManualConnect = async () => {
     setIsLoading(true);
     try {
+      const token = await getSupabaseAccessToken().catch(() => null);
+      if (!token) {
+        await fetchStatus(false);
+        return;
+      }
       console.log(`[WHATSAPP HEALTH] POST ${activeBackendUrl}/api/whatsapp/connect`);
       const res = await authenticatedFetch(`${activeBackendUrl}/api/whatsapp/connect`, {
         method: 'POST',
@@ -125,6 +177,7 @@ export const WhatsAppSettingsModal: React.FC<WhatsAppSettingsModalProps> = ({ is
       if (res.ok) {
         const data = await res.json();
         setServerOnline(true);
+        setAuthRequiredNotice(null);
         if (data.connected) {
           setStatus('connected');
           setConnectedUser(data.user);
@@ -132,10 +185,11 @@ export const WhatsAppSettingsModal: React.FC<WhatsAppSettingsModalProps> = ({ is
           setStatus('qr_ready');
           setQrCode(data.qrCode);
         }
+      } else {
+        await fetchStatus(false);
       }
     } catch {
-      setServerOnline(false);
-      scheduleStatusRetry();
+      await fetchStatus(false);
     } finally {
       setIsLoading(false);
     }
@@ -208,8 +262,7 @@ export const WhatsAppSettingsModal: React.FC<WhatsAppSettingsModalProps> = ({ is
 
         socket.on('disconnect', () => {
           console.log('[WHATSAPP SOCKET] Disconnected');
-          setServerOnline(false);
-          scheduleStatusRetry();
+          fetchStatus(true);
         });
 
         socket.on('qr', (data: { qrCode: string }) => {
@@ -434,6 +487,18 @@ export const WhatsAppSettingsModal: React.FC<WhatsAppSettingsModalProps> = ({ is
                   Retry Connection
                 </button>
               </div>
+            </div>
+          )}
+
+          {serverOnline && authRequiredNotice && (
+            <div className="p-4 bg-amber-50 dark:bg-amber-950/30 rounded-2xl border border-amber-200 dark:border-amber-900/50 text-amber-800 dark:text-amber-300 space-y-1">
+              <div className="flex items-center space-x-2 font-bold text-xs">
+                <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                <span>Authentication Verification Required</span>
+              </div>
+              <p className="text-xs leading-relaxed text-amber-700 dark:text-amber-400">
+                {authRequiredNotice}
+              </p>
             </div>
           )}
 

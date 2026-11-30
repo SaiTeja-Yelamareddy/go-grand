@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Eye, EyeOff, ArrowLeft, AlertCircle, UserCheck } from 'lucide-react';
 import { authenticateStaff } from '../utils/staffStorage';
@@ -14,9 +14,11 @@ export const StaffLogin: React.FC = () => {
   const [showPassword, setShowPassword] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [loading, setLoading] = useState(false);
+  const submittingRef = useRef(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingRef.current) return;
     setErrorMsg('');
 
     // Check rate limit threshold before processing
@@ -31,6 +33,7 @@ export const StaffLogin: React.FC = () => {
       return;
     }
 
+    submittingRef.current = true;
     setLoading(true);
     try {
       const res = await authenticateStaff(usernameOrPhone, password);
@@ -49,6 +52,7 @@ export const StaffLogin: React.FC = () => {
     } catch {
       setErrorMsg('Login failed. Please check your connection.');
     } finally {
+      submittingRef.current = false;
       setLoading(false);
     }
   };

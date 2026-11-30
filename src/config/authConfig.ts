@@ -123,33 +123,64 @@ export async function updateOwnerCredentials(newLoginId: string, newPassword: st
   return true;
 }
 
+const AUTH_QUERY_TIMEOUT_MS = 4000;
+let pendingOwnerSync: Promise<void> | null = null;
+
+function withTimeout<T>(promise: PromiseLike<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+    Promise.resolve(promise).then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
 /**
- * Sync owner credentials from Supabase app_settings on startup.
+ * Sync owner credentials from Supabase app_settings on startup (deduplicated & bounded by timeout).
  */
 export async function syncOwnerCredentialsFromSupabase(): Promise<void> {
   if (!isSupabaseConfigured() || !supabase) return;
-  try {
-    const { data, error } = await supabase
-      .from('app_settings')
-      .select('value')
-      .eq('key', 'owner_credentials')
-      .single();
+  if (pendingOwnerSync) return pendingOwnerSync;
 
-    if (data && !error && data.value) {
-      const { login_id, password_hash } = data.value;
-      if (typeof login_id === 'string' && typeof password_hash === 'string') {
-        localStorage.setItem(
-          OWNER_CREDENTIALS_STORAGE_KEY,
-          JSON.stringify({
-            loginId: login_id.trim(),
-            passwordHash: password_hash,
-          })
-        );
+  pendingOwnerSync = (async () => {
+    try {
+      const { data, error } = await withTimeout(
+        supabase
+          .from('app_settings')
+          .select('value')
+          .eq('key', 'owner_credentials')
+          .single(),
+        AUTH_QUERY_TIMEOUT_MS,
+        'syncOwnerCredentialsFromSupabase'
+      );
+
+      if (data && !error && data.value) {
+        const { login_id, password_hash } = data.value;
+        if (typeof login_id === 'string' && typeof password_hash === 'string') {
+          localStorage.setItem(
+            OWNER_CREDENTIALS_STORAGE_KEY,
+            JSON.stringify({
+              loginId: login_id.trim(),
+              passwordHash: password_hash,
+            })
+          );
+        }
       }
+    } catch (err) {
+      console.warn('Failed to sync owner credentials from Supabase:', err);
+    } finally {
+      pendingOwnerSync = null;
     }
-  } catch (err) {
-    console.warn('Failed to sync owner credentials from Supabase:', err);
-  }
+  })();
+
+  return pendingOwnerSync;
 }
 
 interface OwnerSession {
@@ -231,28 +262,37 @@ export async function loginOwner(loginId: string, pass: string): Promise<boolean
     }
   }
 
-  // If local check failed, check if remote Supabase has updated credentials
+  // If local check failed, check if remote Supabase has updated credentials (bounded by timeout)
   if (!isIdMatch || !isPasswordValid) {
     if (isSupabaseConfigured() && supabase) {
       try {
-        const { data } = await supabase
-          .from('app_settings')
-          .select('value')
-          .eq('key', 'owner_credentials')
-          .single();
+        const { data } = await withTimeout(
+          supabase
+            .from('app_settings')
+            .select('value')
+            .eq('key', 'owner_credentials')
+            .single(),
+          AUTH_QUERY_TIMEOUT_MS,
+          'loginOwner Supabase lookup'
+        );
 
         if (data?.value?.login_id && data?.value?.password_hash) {
           const remoteId = String(data.value.login_id).trim();
           const remoteHash = String(data.value.password_hash);
-          localStorage.setItem(
-            OWNER_CREDENTIALS_STORAGE_KEY,
-            JSON.stringify({ loginId: remoteId, passwordHash: remoteHash })
-          );
+          const isSameAsChecked =
+            remoteId === currentCreds.loginId && remoteHash === currentCreds.passwordHash;
 
-          if (cleanId === remoteId) {
-            isPasswordValid = await bcrypt.compare(pass, remoteHash);
-            if (isPasswordValid) {
-              isIdMatch = true;
+          if (!isSameAsChecked) {
+            localStorage.setItem(
+              OWNER_CREDENTIALS_STORAGE_KEY,
+              JSON.stringify({ loginId: remoteId, passwordHash: remoteHash })
+            );
+
+            if (cleanId === remoteId) {
+              isPasswordValid = await bcrypt.compare(pass, remoteHash);
+              if (isPasswordValid) {
+                isIdMatch = true;
+              }
             }
           }
         }

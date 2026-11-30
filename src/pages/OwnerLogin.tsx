@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Eye, EyeOff, ArrowLeft, AlertCircle } from 'lucide-react';
 import { loginOwner } from '../config/authConfig';
@@ -13,9 +13,11 @@ export const OwnerLogin: React.FC = () => {
   const [showPassword, setShowPassword] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [loading, setLoading] = useState(false);
+  const submittingRef = useRef(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingRef.current) return;
     setErrorMsg('');
 
     // Check rate limit threshold before processing
@@ -30,6 +32,7 @@ export const OwnerLogin: React.FC = () => {
       return;
     }
 
+    submittingRef.current = true;
     setLoading(true);
     try {
       const success = await loginOwner(loginId, password);
@@ -47,6 +50,7 @@ export const OwnerLogin: React.FC = () => {
     } catch {
       setErrorMsg('An error occurred during authentication. Please try again.');
     } finally {
+      submittingRef.current = false;
       setLoading(false);
     }
   };

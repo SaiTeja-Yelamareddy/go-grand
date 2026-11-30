@@ -104,40 +104,73 @@ export function saveLocalStaffProfiles(profiles: StaffProfile[]): void {
   localStorage.setItem(LOCAL_STAFF_KEY, JSON.stringify(profiles));
 }
 
-// Fetch staff profiles (from Supabase if configured, otherwise localStorage)
-export async function getStaffProfiles(): Promise<StaffProfile[]> {
-  const localList = getLocalStaffProfiles();
+const STAFF_QUERY_TIMEOUT_MS = 4500;
+let pendingStaffProfilesFetch: Promise<StaffProfile[]> | null = null;
 
-  if (isSupabaseConfigured() && supabase) {
-    try {
-      const { data, error } = await supabase
-        .from('staff_profiles')
-        .select('*')
-        .order('created_at', { ascending: true });
-
-      if (!error && Array.isArray(data)) {
-        const remoteProfiles = data.map((remote: any) => ({
-          id: String(remote.id || ''),
-          user_id: remote.user_id,
-          staff_name: String(remote.staff_name || ''),
-          phone_number: String(remote.phone_number || ''),
-          password_hash: String(remote.password_hash || ''),
-          role: remote.role || 'STAFF',
-          active: remote.active !== undefined ? Boolean(remote.active) : true,
-          created_at: remote.created_at || new Date().toISOString(),
-          updated_at: remote.updated_at || new Date().toISOString(),
-        }));
-
-        // Always overwrite local with fresh database state
-        saveLocalStaffProfiles(remoteProfiles);
-        return remoteProfiles;
+function withStaffTimeout<T>(promise: PromiseLike<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+    Promise.resolve(promise).then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
       }
-    } catch (err) {
-      console.warn('Supabase fetch failed, using local staff profiles:', err);
-    }
-  }
+    );
+  });
+}
 
-  return localList;
+// Fetch staff profiles (from Supabase if configured, otherwise localStorage; deduplicated & bounded)
+export async function getStaffProfiles(): Promise<StaffProfile[]> {
+  if (pendingStaffProfilesFetch) return pendingStaffProfilesFetch;
+
+  pendingStaffProfilesFetch = (async () => {
+    const localList = getLocalStaffProfiles();
+
+    if (isSupabaseConfigured() && supabase) {
+      try {
+        const { data, error } = await withStaffTimeout(
+          supabase
+            .from('staff_profiles')
+            .select('id,user_id,staff_name,phone_number,password_hash,role,active,created_at,updated_at')
+            .order('created_at', { ascending: true }),
+          STAFF_QUERY_TIMEOUT_MS,
+          'getStaffProfiles'
+        );
+
+        if (!error && Array.isArray(data)) {
+          const remoteProfiles = data.map((remote: any) => ({
+            id: String(remote.id || ''),
+            user_id: remote.user_id,
+            staff_name: String(remote.staff_name || ''),
+            phone_number: String(remote.phone_number || ''),
+            password_hash: String(remote.password_hash || ''),
+            role: remote.role || 'STAFF',
+            active: remote.active !== undefined ? Boolean(remote.active) : true,
+            created_at: remote.created_at || new Date().toISOString(),
+            updated_at: remote.updated_at || new Date().toISOString(),
+          }));
+
+          // Always overwrite local with fresh database state
+          saveLocalStaffProfiles(remoteProfiles);
+          return remoteProfiles;
+        }
+      } catch (err) {
+        console.warn('Supabase fetch failed, using local staff profiles:', err);
+      }
+    }
+
+    return localList;
+  })();
+
+  try {
+    return await pendingStaffProfilesFetch;
+  } finally {
+    pendingStaffProfilesFetch = null;
+  }
 }
 
 export function getStaffProfilesSync(): StaffProfile[] {
@@ -372,11 +405,15 @@ export async function authenticateStaff(
         conditions.push(`phone_number.ilike.%${cleanDigits}%`);
       }
 
-      const { data, error } = await supabase
-        .from('staff_profiles')
-        .select('*')
-        .or(conditions.join(','))
-        .limit(10);
+      const { data, error } = await withStaffTimeout(
+        supabase
+          .from('staff_profiles')
+          .select('id,user_id,staff_name,phone_number,password_hash,role,active,created_at,updated_at')
+          .or(conditions.join(','))
+          .limit(10),
+        STAFF_QUERY_TIMEOUT_MS,
+        'authenticateStaff'
+      );
 
       if (!error && Array.isArray(data) && data.length > 0) {
         const matched = data.find((row: any) => {

@@ -1,6 +1,160 @@
 import React, { createContext, useCallback, useContext, useMemo, useRef, useState } from 'react';
 import { AlertCircle, AlertTriangle, CheckCircle2, Info, LoaderCircle, ServerOff, WifiOff, X } from 'lucide-react';
 
+// ---------------------------------------------------------------------------
+// SwipeToDismiss — wraps a single notification card
+// ---------------------------------------------------------------------------
+interface SwipeToDismissProps {
+  id: string;
+  dismissible: boolean;
+  onDismiss: (id: string) => void;
+  children: React.ReactNode;
+}
+
+const SWIPE_THRESHOLD_PX = 72;
+const SWIPE_VELOCITY_THRESHOLD = 0.3; // px/ms
+
+const SwipeToDismiss: React.FC<SwipeToDismissProps> = ({ id, dismissible, onDismiss, children }) => {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const startXRef = useRef<number | null>(null);
+  const startYRef = useRef<number | null>(null);
+  const startTimeRef = useRef<number>(0);
+  const [translateX, setTranslateX] = useState(0);
+  const [isDragging, setIsDragging] = useState(false);
+  // tracks whether we have determined gesture direction (horizontal vs vertical)
+  const gestureLockedRef = useRef<'horizontal' | 'vertical' | null>(null);
+  // exiting state drives the CSS animation before removal
+  const [exiting, setExiting] = useState<'left' | 'right' | 'up' | null>(null);
+
+  const prefersReducedMotion =
+    typeof window !== 'undefined' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const triggerExit = useCallback(
+    (direction: 'left' | 'right' | 'up') => {
+      if (prefersReducedMotion) {
+        onDismiss(id);
+        return;
+      }
+      setExiting(direction);
+      // Let the CSS transition complete (~250ms) then call onDismiss
+      const t = window.setTimeout(() => onDismiss(id), 260);
+      return () => window.clearTimeout(t);
+    },
+    [id, onDismiss, prefersReducedMotion]
+  );
+
+  const handlePointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      // Only handle primary button / touch; skip clicks on interactive children
+      if (!dismissible) return;
+      const target = e.target as HTMLElement;
+      if (target.closest('button') || target.closest('a')) return;
+
+      startXRef.current = e.clientX;
+      startYRef.current = e.clientY;
+      startTimeRef.current = Date.now();
+      gestureLockedRef.current = null;
+      setIsDragging(true);
+      (e.currentTarget as HTMLDivElement).setPointerCapture(e.pointerId);
+    },
+    [dismissible]
+  );
+
+  const handlePointerMove = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (!isDragging || startXRef.current === null || startYRef.current === null) return;
+
+      const dx = e.clientX - startXRef.current;
+      const dy = e.clientY - startYRef.current;
+
+      // Lock gesture direction after 8 px of movement to avoid interfering with scroll
+      if (gestureLockedRef.current === null && (Math.abs(dx) > 8 || Math.abs(dy) > 8)) {
+        gestureLockedRef.current = Math.abs(dx) >= Math.abs(dy) ? 'horizontal' : 'vertical';
+      }
+
+      if (gestureLockedRef.current !== 'horizontal') return;
+
+      // Apply resistance when dragging to opposite side from start
+      const clamped = dx;
+      setTranslateX(clamped);
+      // Prevent page scroll while swiping horizontally
+      e.preventDefault();
+    },
+    [isDragging]
+  );
+
+  const handlePointerUp = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (!isDragging) return;
+      setIsDragging(false);
+
+      if (startXRef.current === null) return;
+      const dx = e.clientX - startXRef.current;
+      const dt = Date.now() - startTimeRef.current;
+      const velocity = Math.abs(dx) / (dt || 1);
+
+      startXRef.current = null;
+      startYRef.current = null;
+
+      if (gestureLockedRef.current !== 'horizontal') {
+        setTranslateX(0);
+        return;
+      }
+
+      const shouldDismiss =
+        Math.abs(dx) >= SWIPE_THRESHOLD_PX || velocity >= SWIPE_VELOCITY_THRESHOLD;
+
+      if (shouldDismiss && dismissible) {
+        triggerExit(dx < 0 ? 'left' : 'right');
+      } else {
+        // Snap back
+        setTranslateX(0);
+      }
+    },
+    [isDragging, dismissible, triggerExit]
+  );
+
+  const handlePointerCancel = useCallback(() => {
+    setIsDragging(false);
+    setTranslateX(0);
+    startXRef.current = null;
+    startYRef.current = null;
+    gestureLockedRef.current = null;
+  }, []);
+
+  // Build exit animation style
+  let exitStyle: React.CSSProperties = {};
+  if (exiting === 'left') {
+    exitStyle = { transform: 'translateX(-110%)', opacity: 0, transition: 'transform 250ms ease, opacity 220ms ease' };
+  } else if (exiting === 'right') {
+    exitStyle = { transform: 'translateX(110%)', opacity: 0, transition: 'transform 250ms ease, opacity 220ms ease' };
+  } else if (exiting === 'up') {
+    exitStyle = { transform: 'translateY(-40px)', opacity: 0, maxHeight: 0, margin: 0, padding: 0, transition: 'transform 220ms ease, opacity 200ms ease, max-height 240ms ease' };
+  }
+
+  // During live drag — no transition so it feels direct
+  const dragStyle: React.CSSProperties =
+    isDragging && gestureLockedRef.current === 'horizontal'
+      ? { transform: `translateX(${translateX}px)`, opacity: Math.max(0.4, 1 - Math.abs(translateX) / 200), transition: 'none', cursor: 'grabbing', userSelect: 'none', touchAction: 'none' }
+      : { transform: 'translateX(0)', transition: 'transform 180ms ease, opacity 180ms ease', touchAction: 'pan-y' };
+
+  const combinedStyle: React.CSSProperties = exiting ? exitStyle : dragStyle;
+
+  return (
+    <div
+      ref={containerRef}
+      style={combinedStyle}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerCancel}
+    >
+      {children}
+    </div>
+  );
+};
+
 export type NotificationType =
   | 'success'
   | 'info'
@@ -401,52 +555,58 @@ export const NotificationProvider: React.FC<React.PropsWithChildren> = ({ childr
             notification.type === 'whatsapp-server-error';
 
           return (
-            <div
+            <SwipeToDismiss
               key={notification.id}
-              role={isErrorLike ? 'alert' : 'status'}
-              className={`pointer-events-auto flex items-start gap-3 rounded-2xl border ${config.border} border-l-4 bg-white/95 dark:bg-[#121212]/95 backdrop-blur-md px-4 py-3.5 text-slate-900 dark:text-white shadow-xl shadow-slate-900/10 dark:shadow-black/50 border-slate-200/90 dark:border-white/10 transition-all duration-200 animate-in fade-in slide-in-from-top-2`}
+              id={notification.id}
+              dismissible={notification.dismissible ?? false}
+              onDismiss={dismiss}
             >
               <div
-                className={`mt-0.5 shrink-0 w-8 h-8 rounded-xl flex items-center justify-center ${config.iconBg}`}
+                role={isErrorLike ? 'alert' : 'status'}
+                className={`pointer-events-auto flex items-start gap-3 rounded-2xl border ${config.border} border-l-4 bg-white/95 dark:bg-[#121212]/95 backdrop-blur-md px-4 py-3.5 text-slate-900 dark:text-white shadow-xl shadow-slate-900/10 dark:shadow-black/50 border-slate-200/90 dark:border-white/10 transition-all duration-200 animate-in fade-in slide-in-from-top-2`}
               >
-                {config.icon}
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center justify-between gap-2">
-                  <p className={`text-xs sm:text-sm font-bold leading-tight ${config.titleColor}`}>
-                    {notification.title}
-                  </p>
-                  <span className="text-[10px] text-slate-400 dark:text-neutral-500 font-medium shrink-0">
-                    Just now
-                  </span>
+                <div
+                  className={`mt-0.5 shrink-0 w-8 h-8 rounded-xl flex items-center justify-center ${config.iconBg}`}
+                >
+                  {config.icon}
                 </div>
-                <p className="mt-1 text-[11px] sm:text-xs leading-relaxed text-slate-600 dark:text-neutral-300 break-words font-normal">
-                  {notification.message}
-                </p>
-                {notification.actionLabel && notification.onAction && (
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className={`text-xs sm:text-sm font-bold leading-tight ${config.titleColor}`}>
+                      {notification.title}
+                    </p>
+                    <span className="text-[10px] text-slate-400 dark:text-neutral-500 font-medium shrink-0">
+                      Just now
+                    </span>
+                  </div>
+                  <p className="mt-1 text-[11px] sm:text-xs leading-relaxed text-slate-600 dark:text-neutral-300 break-words font-normal">
+                    {notification.message}
+                  </p>
+                  {notification.actionLabel && notification.onAction && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        notification.onAction?.();
+                        dismiss(notification.id);
+                      }}
+                      className="mt-2 inline-flex items-center rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-white/10 dark:hover:bg-white/20 px-2.5 py-1 text-[11px] font-bold text-slate-800 dark:text-white transition-colors cursor-pointer"
+                    >
+                      {notification.actionLabel}
+                    </button>
+                  )}
+                </div>
+                {notification.dismissible && (
                   <button
                     type="button"
-                    onClick={() => {
-                      notification.onAction?.();
-                      dismiss(notification.id);
-                    }}
-                    className="mt-2 inline-flex items-center rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-white/10 dark:hover:bg-white/20 px-2.5 py-1 text-[11px] font-bold text-slate-800 dark:text-white transition-colors cursor-pointer"
+                    onClick={() => dismiss(notification.id)}
+                    className="shrink-0 -mr-1 -mt-1 rounded-lg p-1 text-slate-400 hover:text-slate-700 dark:text-neutral-500 dark:hover:text-neutral-200 hover:bg-slate-100 dark:hover:bg-white/10 transition-colors cursor-pointer"
+                    aria-label="Dismiss notification"
                   >
-                    {notification.actionLabel}
+                    <X size={15} />
                   </button>
                 )}
               </div>
-              {notification.dismissible && (
-                <button
-                  type="button"
-                  onClick={() => dismiss(notification.id)}
-                  className="shrink-0 -mr-1 -mt-1 rounded-lg p-1 text-slate-400 hover:text-slate-700 dark:text-neutral-500 dark:hover:text-neutral-200 hover:bg-slate-100 dark:hover:bg-white/10 transition-colors cursor-pointer"
-                  aria-label="Dismiss notification"
-                >
-                  <X size={15} />
-                </button>
-              )}
-            </div>
+            </SwipeToDismiss>
           );
         })}
       </div>

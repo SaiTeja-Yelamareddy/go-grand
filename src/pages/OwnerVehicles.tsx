@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import * as XLSX from 'xlsx';
-import { Plus, Edit3, Trash2, Check, X, Shield, Upload } from 'lucide-react';
+import { Plus, Edit3, Trash2, Check, X, Shield, Upload, Search } from 'lucide-react';
 import { NavigationDrawer } from '../components/NavigationDrawer';
 import { Header } from '../components/Header';
 import { useNotifications } from '../components/NotificationSystem';
@@ -27,16 +27,53 @@ export const OwnerVehicles: React.FC<OwnerVehiclesProps> = ({
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [customVehicles, setCustomVehicles] = useState<CustomVehicle[]>([]);
   const [loading, setLoading] = useState(false);
-  const { notify } = useNotifications();
+  const { notify, confirm } = useNotifications();
 
   const [showAddForm, setShowAddForm] = useState(false);
   const [companyInput, setCompanyInput] = useState('');
   const [modelInput, setModelInput] = useState('');
+  const [companyDropdownOpen, setCompanyDropdownOpen] = useState(false);
+  const companyWrapperRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const handleClickOutside = (event: MouseEvent) => {
+      if (companyWrapperRef.current && !companyWrapperRef.current.contains(event.target as Node)) {
+        setCompanyDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
+  const companyOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const b of INDIAN_VEHICLE_BRANDS) {
+      if (b.company === 'Other') continue;
+      map.set(b.company.toLowerCase(), b.company);
+    }
+    for (const v of customVehicles) {
+      const key = v.company.trim().toLowerCase();
+      if (key && !map.has(key)) {
+        map.set(key, v.company.trim());
+      }
+    }
+    return Array.from(map.values()).sort((a, b) =>
+      a.localeCompare(b, undefined, { sensitivity: 'base' })
+    );
+  }, [customVehicles]);
+
+  const filteredCompanyOptions = useMemo(() => {
+    const q = companyInput.trim().toLowerCase();
+    if (!q) return companyOptions;
+    return companyOptions.filter((c) => c.toLowerCase().includes(q));
+  }, [companyInput, companyOptions]);
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingCompany, setEditingCompany] = useState('');
   const [editingModel, setEditingModel] = useState('');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [filterSearch, setFilterSearch] = useState('');
+  const [filterCompany, setFilterCompany] = useState('ALL');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const handleImportExcel = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -133,6 +170,35 @@ export const OwnerVehicles: React.FC<OwnerVehiclesProps> = ({
     });
   }, [customVehicles]);
 
+  const availableCompanies = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const v of sortedVehicles) {
+      const key = v.company.trim().toLowerCase();
+      if (key && !map.has(key)) {
+        map.set(key, v.company.trim());
+      }
+    }
+    return Array.from(map.values()).sort((a, b) =>
+      a.localeCompare(b, undefined, { sensitivity: 'base' })
+    );
+  }, [sortedVehicles]);
+
+  const filteredVehicles = useMemo(() => {
+    const q = filterSearch.trim().toLowerCase();
+    return sortedVehicles.filter((v) => {
+      if (filterCompany !== 'ALL' && v.company.trim().toLowerCase() !== filterCompany.toLowerCase()) {
+        return false;
+      }
+      if (q) {
+        const matchCompany = v.company.toLowerCase().includes(q);
+        const matchModel = v.model.toLowerCase().includes(q);
+        const matchCombined = `${v.company} ${v.model}`.toLowerCase().includes(q);
+        return matchCompany || matchModel || matchCombined;
+      }
+      return true;
+    });
+  }, [sortedVehicles, filterCompany, filterSearch]);
+
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!companyInput.trim() || !modelInput.trim()) return;
@@ -183,7 +249,13 @@ export const OwnerVehicles: React.FC<OwnerVehiclesProps> = ({
   };
 
   const handleDelete = async (v: CustomVehicle) => {
-    if (!window.confirm(`Delete "${v.company} ${v.model}"?`)) return;
+    const ok = await confirm({
+      title: 'Delete Vehicle',
+      message: `Are you sure you want to delete "${v.company} ${v.model}"?`,
+      confirmText: 'Delete',
+      variant: 'danger',
+    });
+    if (!ok) return;
     setLoading(true);
     try {
       await deleteCustomVehicle(v.id);
@@ -217,22 +289,35 @@ export const OwnerVehicles: React.FC<OwnerVehiclesProps> = ({
     });
   };
 
-  const allSelected = sortedVehicles.length > 0 && sortedVehicles.every((v) => selectedIds.has(v.id));
+  const allSelected =
+    filteredVehicles.length > 0 && filteredVehicles.every((v) => selectedIds.has(v.id));
 
   const toggleSelectAll = () => {
     if (allSelected) {
-      setSelectedIds(new Set());
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        for (const v of filteredVehicles) next.delete(v.id);
+        return next;
+      });
     } else {
-      setSelectedIds(new Set(sortedVehicles.map((v) => v.id)));
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        for (const v of filteredVehicles) next.add(v.id);
+        return next;
+      });
     }
   };
 
   const handleBulkDelete = async () => {
     const ids = Array.from(selectedIds);
     if (ids.length === 0) return;
-    if (!window.confirm(`Delete ${ids.length} selected ${ids.length === 1 ? 'vehicle' : 'vehicles'}?`)) {
-      return;
-    }
+    const ok = await confirm({
+      title: 'Delete Selected Vehicles',
+      message: `Are you sure you want to delete ${ids.length} selected ${ids.length === 1 ? 'vehicle' : 'vehicles'}?`,
+      confirmText: `Delete (${ids.length})`,
+      variant: 'danger',
+    });
+    if (!ok) return;
     setLoading(true);
     try {
       await deleteCustomVehiclesBulk(ids);
@@ -297,25 +382,61 @@ export const OwnerVehicles: React.FC<OwnerVehiclesProps> = ({
               className="bg-white dark:bg-[#0A0A0A] rounded-2xl border border-slate-200 dark:border-[#1F1F1F] shadow-2xs p-4 space-y-3"
             >
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
+                <div ref={companyWrapperRef} className="relative">
                   <label className="block text-[11px] font-bold text-slate-700 dark:text-neutral-300 uppercase tracking-wider mb-1">
                     Vehicle Company / Brand
                   </label>
                   <input
                     type="text"
                     value={companyInput}
-                    onChange={(e) => setCompanyInput(e.target.value)}
+                    onFocus={() => setCompanyDropdownOpen(true)}
+                    onChange={(e) => {
+                      setCompanyInput(e.target.value);
+                      setCompanyDropdownOpen(true);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') setCompanyDropdownOpen(false);
+                    }}
                     placeholder="e.g. BMW, Tata, BYD"
-                    list="existing-vehicle-brands"
+                    autoComplete="off"
                     className="w-full min-h-[44px] px-3 bg-white dark:bg-[#121212] border border-slate-300 dark:border-[#262626] rounded-xl text-sm font-semibold text-slate-900 dark:text-white focus:outline-none focus:border-slate-900 dark:focus:border-white"
                     autoFocus
                     required
                   />
-                  <datalist id="existing-vehicle-brands">
-                    {INDIAN_VEHICLE_BRANDS.filter((b) => b.company !== 'Other').map((b) => (
-                      <option key={b.company} value={b.company} />
-                    ))}
-                  </datalist>
+                  {companyDropdownOpen && (
+                    <div className="absolute left-0 right-0 top-full mt-1.5 z-30 bg-white dark:bg-[#121212] border border-slate-300 dark:border-[#262626] rounded-xl shadow-lg max-h-52 overflow-y-auto divide-y divide-slate-100 dark:divide-[#1F1F1F]">
+                      {filteredCompanyOptions.map((brand) => (
+                        <button
+                          key={brand}
+                          type="button"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => {
+                            setCompanyInput(brand);
+                            setCompanyDropdownOpen(false);
+                          }}
+                          className="w-full px-3 py-2.5 text-left text-xs font-bold text-slate-800 dark:text-neutral-200 hover:bg-slate-100 dark:hover:bg-[#1C1C1C] transition-colors cursor-pointer flex items-center justify-between"
+                        >
+                          <span>{brand}</span>
+                          {companyInput.trim().toLowerCase() === brand.toLowerCase() && (
+                            <Check size={14} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+                          )}
+                        </button>
+                      ))}
+                      {companyInput.trim() &&
+                        !filteredCompanyOptions.some(
+                          (b) => b.toLowerCase() === companyInput.trim().toLowerCase()
+                        ) && (
+                          <button
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => setCompanyDropdownOpen(false)}
+                            className="w-full px-3 py-2.5 text-left text-xs font-extrabold text-slate-900 dark:text-white hover:bg-slate-100 dark:hover:bg-[#1C1C1C] transition-colors cursor-pointer"
+                          >
+                            Use &ldquo;{companyInput.trim()}&rdquo;
+                          </button>
+                        )}
+                    </div>
+                  )}
                 </div>
                 <div>
                   <label className="block text-[11px] font-bold text-slate-700 dark:text-neutral-300 uppercase tracking-wider mb-1">
@@ -397,25 +518,84 @@ export const OwnerVehicles: React.FC<OwnerVehiclesProps> = ({
             </div>
           ) : (
             <div className="bg-white dark:bg-[#0A0A0A] rounded-2xl border border-slate-200 dark:border-[#1F1F1F] shadow-2xs overflow-hidden">
-              <div className="px-4 py-3 bg-slate-50 dark:bg-[#121212] border-b border-slate-200 dark:border-[#1F1F1F] flex items-center justify-between gap-2">
-                <h3 className="font-extrabold text-xs text-slate-900 dark:text-white uppercase tracking-wider">
-                  Custom Vehicles
-                </h3>
-                <div className="flex items-center gap-2">
-                  {selectedIds.size > 0 && (
-                    <button
-                      type="button"
-                      disabled={loading}
-                      onClick={handleBulkDelete}
-                      className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-extrabold uppercase tracking-wider flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition-colors"
+              <div className="px-4 py-3 bg-slate-50 dark:bg-[#121212] border-b border-slate-200 dark:border-[#1F1F1F] space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="font-extrabold text-xs text-slate-900 dark:text-white uppercase tracking-wider">
+                    Custom Vehicles
+                  </h3>
+                  <div className="flex items-center gap-2">
+                    {selectedIds.size > 0 && (
+                      <button
+                        type="button"
+                        disabled={loading}
+                        onClick={handleBulkDelete}
+                        className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-extrabold uppercase tracking-wider flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition-colors"
+                      >
+                        <Trash2 size={13} />
+                        <span>Delete Selected ({selectedIds.size})</span>
+                      </button>
+                    )}
+                    <span className="text-[11px] font-bold text-slate-500 dark:text-neutral-400">
+                      {filteredVehicles.length === sortedVehicles.length
+                        ? `${sortedVehicles.length} ${sortedVehicles.length === 1 ? 'vehicle' : 'vehicles'}`
+                        : `${filteredVehicles.length} of ${sortedVehicles.length}`}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Filter Controls */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div className="relative">
+                    <Search
+                      size={15}
+                      className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 dark:text-neutral-500 pointer-events-none"
+                    />
+                    <input
+                      type="text"
+                      value={filterSearch}
+                      onChange={(e) => setFilterSearch(e.target.value)}
+                      placeholder="Filter by company or model..."
+                      aria-label="Filter vehicles by company or model"
+                      className="w-full min-h-[38px] pl-9 pr-8 bg-white dark:bg-[#1A1A1A] border border-slate-300 dark:border-[#262626] rounded-xl text-xs font-semibold text-slate-900 dark:text-white focus:outline-none focus:border-slate-900 dark:focus:border-white"
+                    />
+                    {filterSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setFilterSearch('')}
+                        aria-label="Clear search filter"
+                        className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+                      >
+                        <X size={13} />
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <select
+                      value={filterCompany}
+                      onChange={(e) => setFilterCompany(e.target.value)}
+                      aria-label="Filter by company"
+                      className="flex-1 min-h-[38px] px-3 bg-white dark:bg-[#1A1A1A] border border-slate-300 dark:border-[#262626] rounded-xl text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:border-slate-900 dark:focus:border-white cursor-pointer"
                     >
-                      <Trash2 size={13} />
-                      <span>Delete Selected ({selectedIds.size})</span>
-                    </button>
-                  )}
-                  <span className="text-[11px] font-bold text-slate-500 dark:text-neutral-400">
-                    {sortedVehicles.length} {sortedVehicles.length === 1 ? 'vehicle' : 'vehicles'}
-                  </span>
+                      <option value="ALL">All Companies ({availableCompanies.length})</option>
+                      {availableCompanies.map((comp) => (
+                        <option key={comp} value={comp}>
+                          {comp}
+                        </option>
+                      ))}
+                    </select>
+                    {(filterSearch || filterCompany !== 'ALL') && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFilterSearch('');
+                          setFilterCompany('ALL');
+                        }}
+                        className="px-3 min-h-[38px] rounded-xl border border-slate-300 dark:border-[#262626] bg-white dark:bg-[#1A1A1A] text-[11px] font-bold text-slate-700 dark:text-neutral-300 hover:bg-slate-100 dark:hover:bg-[#242424] cursor-pointer shrink-0"
+                      >
+                        Reset
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
 
@@ -439,7 +619,16 @@ export const OwnerVehicles: React.FC<OwnerVehiclesProps> = ({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200 dark:divide-[#1F1F1F]">
-                    {sortedVehicles.map((v, idx) => (
+                    {filteredVehicles.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="px-4 py-8 text-center">
+                          <p className="text-xs font-semibold text-slate-500 dark:text-neutral-400">
+                            No vehicles match your filter.
+                          </p>
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredVehicles.map((v, idx) => (
                       <tr
                         key={v.id}
                         className={`transition-colors ${
@@ -535,7 +724,8 @@ export const OwnerVehicles: React.FC<OwnerVehiclesProps> = ({
                           </>
                         )}
                       </tr>
-                    ))}
+                      ))
+                    )}
                   </tbody>
                 </table>
               </div>

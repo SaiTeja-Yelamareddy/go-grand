@@ -1,7 +1,5 @@
 import React from 'react';
 import { ArrowLeft } from 'lucide-react';
-import { getCurrentStaff } from '../config/authConfig';
-import { ThemeToggle } from './ThemeToggle';
 
 export interface HeaderProps {
   /** Mode: 'owner' or 'staff' */
@@ -36,18 +34,14 @@ export interface HeaderProps {
 }
 
 export const Header: React.FC<HeaderProps> = ({
-  mode = 'owner',
   onToggleDrawer,
   title = 'GO GRAND',
   subtitle = 'CAR WASH & DETAILING',
   showLogo = true,
   onBack,
   rightSlot,
-  showRoleBadge = false,
-  showThemeToggle = false,
   className = '',
 }) => {
-  const currentStaff = getCurrentStaff();
 
   return (
     <header
@@ -113,25 +107,9 @@ export const Header: React.FC<HeaderProps> = ({
         </p>
       </div>
 
-      {/* RIGHT: OWNER / STAFF */}
+      {/* RIGHT */}
       <div className="flex items-center justify-end gap-2.5 shrink-0">
         {rightSlot}
-
-        {showRoleBadge && (
-          <div className="px-3 py-1.5 rounded-full text-[11px] sm:text-[12px] font-bold tracking-wide border uppercase bg-slate-100 dark:bg-neutral-900 text-slate-800 dark:text-neutral-200 border-slate-200 dark:border-neutral-800 shadow-2xs whitespace-nowrap">
-            {mode === 'owner'
-              ? 'Owner Mode'
-              : currentStaff?.staff_name
-                ? `STAFF: ${currentStaff.staff_name.toUpperCase()}`
-                : 'Staff Mode'}
-          </div>
-        )}
-
-        {showThemeToggle && (
-          <div className="hidden sm:block">
-            <ThemeToggle />
-          </div>
-        )}
       </div>
     </header>
   );

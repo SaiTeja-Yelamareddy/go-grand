@@ -27,7 +27,7 @@ export const WhatsAppProvider: React.FC<React.PropsWithChildren> = ({ children }
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [serverOnline, setServerOnline] = useState<boolean>(false);
   
-  const { notify, dismiss } = useNotifications();
+  const { notify, dismiss, confirm } = useNotifications();
   const notificationIdRef = useRef<string | null>(null);
   const isRecoveringRef = useRef<boolean>(false);
   
@@ -173,7 +173,13 @@ export const WhatsAppProvider: React.FC<React.PropsWithChildren> = ({ children }
   };
   
   const handleLogout = async () => {
-    if (!window.confirm('Are you sure you want to unlink your WhatsApp account?')) return;
+    const ok = await confirm({
+      title: 'Unlink WhatsApp',
+      message: 'Are you sure you want to unlink your WhatsApp account?',
+      confirmText: 'Unlink',
+      variant: 'danger',
+    });
+    if (!ok) return;
     setIsLoading(true);
     try {
       const res = await authenticatedFetch(`${activeBackendUrl}/api/whatsapp/logout`, { method: 'POST' });

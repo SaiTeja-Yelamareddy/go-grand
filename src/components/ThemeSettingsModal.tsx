@@ -7,9 +7,11 @@ import {
   getStoredCustomColors,
   applyCustomColors,
   resetCustomColors,
+  getEffectiveElementValues,
   type ThemeMode,
   type CustomThemeColors,
   type ThemePreset,
+  type ColorFieldKey,
 } from '../utils/themeStorage';
 
 interface ThemeSettingsModalProps {
@@ -17,38 +19,52 @@ interface ThemeSettingsModalProps {
   onClose: () => void;
 }
 
-type ColorFieldKey = keyof Omit<CustomThemeColors, 'enabled' | 'presetId'>;
-
 const COLOR_GROUPS: {
   group: string;
   fields: { key: ColorFieldKey; label: string; hint: string }[];
 }[] = [
-  {
-    group: '1. Layout & Surfaces',
-    fields: [
-      { key: 'background', label: 'Page Background', hint: 'Outer screen background behind cards' },
-      { key: 'card', label: 'Card / Form Box', hint: 'Job Sheet card, tables & modals' },
-      { key: 'header', label: 'Header Bar', hint: 'Top GO GRAND navigation bar' },
-      { key: 'headerText', label: 'Header Text & Icons', hint: 'Title, subtitle & menu icon in header' },
-    ],
-  },
-  {
-    group: '2. Inputs & Borders',
-    fields: [
-      { key: 'inputBg', label: 'Input & Search Boxes', hint: 'Vehicle, Name, Phone, Search & dropdowns' },
-      { key: 'border', label: 'Borders & Lines', hint: 'Card outlines, input borders & dividers' },
-    ],
-  },
-  {
-    group: '3. Buttons & Text',
-    fields: [
-      { key: 'accent', label: 'Primary Button / Accent', hint: 'Save Job, Done & active buttons' },
-      { key: 'accentText', label: 'Button Text', hint: 'Text & icons inside primary buttons' },
-      { key: 'text', label: 'Headings & Labels', hint: 'Field labels, titles & entered text' },
-      { key: 'mutedText', label: 'Placeholders & Subtitles', hint: 'Placeholder hints & secondary text' },
-    ],
-  },
-];
+    {
+      group: '1. Layout & Surfaces',
+      fields: [
+        { key: 'background', label: 'Page Background', hint: 'Outer screen background behind cards' },
+        { key: 'card', label: 'Card / Form Box', hint: 'Job Sheet card, tables & modals' },
+        { key: 'header', label: 'Header Bar', hint: 'Top GO GRAND navigation bar' },
+        { key: 'headerText', label: 'Header Text & Icons', hint: 'Title, subtitle & menu icon in header' },
+      ],
+    },
+    {
+      group: '2. Tables',
+      fields: [
+        { key: 'tableHeadBg', label: 'Table Heading Background', hint: 'Table header bar background' },
+        { key: 'tableHeadText', label: 'Table Heading Text', hint: 'Column names in table header' },
+        { key: 'tableRowBg', label: 'Table Row Background', hint: 'Background of table data rows' },
+        { key: 'tableRowText', label: 'Table Row Text', hint: 'Data text inside table rows' },
+      ],
+    },
+    {
+      group: '3. Navigation Drawer',
+      fields: [
+        { key: 'drawerBg', label: 'Menu Drawer Background', hint: 'Side navigation drawer background' },
+        { key: 'drawerText', label: 'Menu Drawer Text', hint: 'Menu item labels inside drawer' },
+      ],
+    },
+    {
+      group: '4. Inputs & Borders',
+      fields: [
+        { key: 'inputBg', label: 'Input & Search Boxes', hint: 'Vehicle, Name, Phone, Search & dropdowns' },
+        { key: 'border', label: 'Borders & Lines', hint: 'Card outlines, input borders & dividers' },
+      ],
+    },
+    {
+      group: '5. Buttons & Text',
+      fields: [
+        { key: 'accent', label: 'Primary Button / Accent', hint: 'Save Job, Done & active buttons' },
+        { key: 'accentText', label: 'Button Text', hint: 'Text & icons inside primary buttons' },
+        { key: 'text', label: 'Headings & Labels', hint: 'Field labels, titles & entered text' },
+        { key: 'mutedText', label: 'Placeholders & Subtitles', hint: 'Placeholder hints & secondary text' },
+      ],
+    },
+  ];
 
 export const ThemeSettingsModal: React.FC<ThemeSettingsModalProps> = ({ isOpen, onClose }) => {
   const [mode, setMode] = useState<ThemeMode>(getStoredTheme());
@@ -70,6 +86,8 @@ export const ThemeSettingsModal: React.FC<ThemeSettingsModalProps> = ({ isOpen, 
   }, [isOpen, onClose]);
 
   if (!isOpen) return null;
+
+  const effectiveValues = getEffectiveElementValues(colors, mode);
 
   const handleModeChange = (nextMode: ThemeMode) => {
     setMode(nextMode);
@@ -99,22 +117,38 @@ export const ThemeSettingsModal: React.FC<ThemeSettingsModalProps> = ({ isOpen, 
       accentText: preset.accentText,
       text: preset.text,
       mutedText: preset.mutedText,
+      overrides: {},
     };
     setColors(next);
     applyCustomColors(next);
   };
 
   const handleColorChange = (key: ColorFieldKey, value: string) => {
+    const nextOverrides = { ...(colors.overrides || {}), [key]: value };
     const next: CustomThemeColors = {
       ...colors,
       enabled: true,
-      presetId: 'custom',
       [key]: value,
+      overrides: nextOverrides,
     };
     setColors(next);
     if (/^#[0-9A-Fa-f]{6}$/.test(value)) {
       applyCustomColors(next);
     }
+  };
+
+  const handleClearElement = (key: ColorFieldKey) => {
+    const nextOverrides = { ...(colors.overrides || {}) };
+    delete nextOverrides[key];
+    const hasPreset = colors.presetId !== 'default' && colors.presetId !== 'custom';
+    const hasAnyOverride = Object.keys(nextOverrides).length > 0;
+    const next: CustomThemeColors = {
+      ...colors,
+      enabled: hasPreset || hasAnyOverride,
+      overrides: nextOverrides,
+    };
+    setColors(next);
+    applyCustomColors(next);
   };
 
   const handleReset = () => {
@@ -143,7 +177,7 @@ export const ThemeSettingsModal: React.FC<ThemeSettingsModalProps> = ({ isOpen, 
                 Theme &amp; Colors
               </h3>
               <p className="text-[11px] font-semibold text-slate-500 dark:text-neutral-400">
-                Customize every element manually or pick a preset
+                Pick a preset or customize any single element independently
               </p>
             </div>
           </div>
@@ -168,11 +202,10 @@ export const ThemeSettingsModal: React.FC<ThemeSettingsModalProps> = ({ isOpen, 
               <button
                 type="button"
                 onClick={() => handleModeChange('light')}
-                className={`min-h-[42px] px-3 rounded-xl border text-xs font-extrabold uppercase tracking-wider flex items-center justify-center gap-2 cursor-pointer transition-all ${
-                  mode === 'light'
-                    ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-black dark:border-white'
-                    : 'bg-white dark:bg-[#121212] text-slate-700 dark:text-neutral-300 border-slate-200 dark:border-[#262626]'
-                }`}
+                className={`min-h-[42px] px-3 rounded-xl border text-xs font-extrabold uppercase tracking-wider flex items-center justify-center gap-2 cursor-pointer transition-all ${mode === 'light'
+                  ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-black dark:border-white'
+                  : 'bg-white dark:bg-[#121212] text-slate-700 dark:text-neutral-300 border-slate-200 dark:border-[#262626]'
+                  }`}
               >
                 <Sun size={16} />
                 <span>Light</span>
@@ -180,11 +213,10 @@ export const ThemeSettingsModal: React.FC<ThemeSettingsModalProps> = ({ isOpen, 
               <button
                 type="button"
                 onClick={() => handleModeChange('dark')}
-                className={`min-h-[42px] px-3 rounded-xl border text-xs font-extrabold uppercase tracking-wider flex items-center justify-center gap-2 cursor-pointer transition-all ${
-                  mode === 'dark'
-                    ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-black dark:border-white'
-                    : 'bg-white dark:bg-[#121212] text-slate-700 dark:text-neutral-300 border-slate-200 dark:border-[#262626]'
-                }`}
+                className={`min-h-[42px] px-3 rounded-xl border text-xs font-extrabold uppercase tracking-wider flex items-center justify-center gap-2 cursor-pointer transition-all ${mode === 'dark'
+                  ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-black dark:border-white'
+                  : 'bg-white dark:bg-[#121212] text-slate-700 dark:text-neutral-300 border-slate-200 dark:border-[#262626]'
+                  }`}
               >
                 <Moon size={16} />
                 <span>Dark</span>
@@ -207,11 +239,10 @@ export const ThemeSettingsModal: React.FC<ThemeSettingsModalProps> = ({ isOpen, 
                     key={preset.id}
                     type="button"
                     onClick={() => handlePresetSelect(preset)}
-                    className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
-                      isSelected
-                        ? 'border-slate-900 dark:border-white ring-1 ring-slate-900 dark:ring-white bg-slate-50 dark:bg-[#161616]'
-                        : 'border-slate-200 dark:border-[#262626] bg-white dark:bg-[#121212] hover:border-slate-400'
-                    }`}
+                    className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${isSelected
+                      ? 'border-slate-900 dark:border-white ring-1 ring-slate-900 dark:ring-white bg-slate-50 dark:bg-[#161616]'
+                      : 'border-slate-200 dark:border-[#262626] bg-white dark:bg-[#121212] hover:border-slate-400'
+                      }`}
                   >
                     <div className="flex items-center justify-between mb-1.5">
                       <span className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
@@ -256,7 +287,8 @@ export const ThemeSettingsModal: React.FC<ThemeSettingsModalProps> = ({ isOpen, 
                 </p>
                 <div className="space-y-2">
                   {section.fields.map((field) => {
-                    const value = colors[field.key];
+                    const isOverridden = Boolean(colors.overrides?.[field.key]);
+                    const value = effectiveValues[field.key];
                     const safePickerValue = /^#[0-9A-Fa-f]{6}$/.test(value) ? value : '#000000';
                     return (
                       <div
@@ -264,14 +296,32 @@ export const ThemeSettingsModal: React.FC<ThemeSettingsModalProps> = ({ isOpen, 
                         className="flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl border border-slate-300 dark:border-[#333333] bg-slate-100/80 dark:bg-[#121212]"
                       >
                         <div className="min-w-0">
-                          <p className="text-xs font-extrabold text-slate-900 dark:text-white">
-                            {field.label}
-                          </p>
+                          <div className="flex items-center gap-1.5">
+                            <p className="text-xs font-extrabold text-slate-900 dark:text-white">
+                              {field.label}
+                            </p>
+                            {isOverridden && (
+                              <span className="px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase bg-slate-900 text-white dark:bg-white dark:text-black">
+                                Custom
+                              </span>
+                            )}
+                          </div>
                           <p className="text-[11px] font-medium text-slate-500 dark:text-neutral-400 truncate">
                             {field.hint}
                           </p>
                         </div>
-                        <div className="flex items-center gap-2 shrink-0">
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {isOverridden && (
+                            <button
+                              type="button"
+                              onClick={() => handleClearElement(field.key)}
+                              title={`Reset ${field.label}`}
+                              aria-label={`Reset ${field.label}`}
+                              className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:text-neutral-400 dark:hover:text-white hover:bg-slate-200 dark:hover:bg-[#222] cursor-pointer"
+                            >
+                              <RotateCcw size={13} />
+                            </button>
+                          )}
                           <input
                             type="text"
                             value={value}
@@ -306,7 +356,7 @@ export const ThemeSettingsModal: React.FC<ThemeSettingsModalProps> = ({ isOpen, 
             className="px-3.5 min-h-[40px] rounded-xl border border-slate-300 dark:border-[#262626] bg-white dark:bg-[#1A1A1A] text-xs font-bold text-slate-700 dark:text-neutral-300 flex items-center gap-1.5 cursor-pointer hover:bg-slate-100 dark:hover:bg-[#222]"
           >
             <RotateCcw size={14} />
-            <span>Reset Default</span>
+            <span>Reset All</span>
           </button>
           <button
             type="button"

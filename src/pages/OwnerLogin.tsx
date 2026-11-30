@@ -113,12 +113,20 @@ export const OwnerLogin: React.FC = () => {
             </label>
             <div className="relative flex items-center">
               <input
-                type={showPassword ? 'text' : 'password'}
+                type="text"
+                autoComplete="off"
+                data-lpignore="true"
+                data-1p-ignore="true"
                 value={password}
                 onChange={(e) => {
                   setPassword(e.target.value);
                   if (errorMsg) setErrorMsg('');
                 }}
+                style={
+                  !showPassword
+                    ? ({ WebkitTextSecurity: 'disc' } as React.CSSProperties)
+                    : undefined
+                }
                 placeholder="[ Enter password ]"
                 className="w-full min-h-[48px] pl-3.5 pr-11 bg-white dark:bg-[#121212] border border-slate-300 dark:border-[#262626] rounded-xl text-sm text-slate-900 dark:text-white font-medium placeholder-slate-400 dark:placeholder-neutral-500 focus:outline-none focus:border-slate-900 dark:focus:border-white focus:ring-1 focus:ring-slate-900 dark:focus:ring-white transition-all"
               />

@@ -1,5 +1,6 @@
 import { supabase, isSupabaseConfigured } from '../config/supabaseClient';
 import { isOwnerAuthenticated } from '../config/authConfig';
+import { INDIAN_VEHICLE_BRANDS } from '../data/indianVehicles';
 
 export interface CustomVehicle {
   id: string;
@@ -88,24 +89,47 @@ async function persistVehiclesToSupabase(vehicles: CustomVehicle[]): Promise<voi
   }
 }
 
+function normalizeText(value: string): string {
+  return (value || '').trim().replace(/\s+/g, ' ');
+}
+
+function normalizeVehicleKey(company: string, model: string): string {
+  const c = normalizeText(company).toLowerCase();
+  let m = normalizeText(model).toLowerCase();
+  if (c && m.startsWith(`${c} `)) {
+    m = m.slice(c.length + 1).trim();
+  }
+  return `${c}::${m}`.replace(/[^a-z0-9:]/g, '');
+}
+
+function buildExistingVehicleKeySet(customVehicles: CustomVehicle[]): Set<string> {
+  const keys = new Set<string>();
+  for (const brand of INDIAN_VEHICLE_BRANDS) {
+    if (brand.company === 'Other') continue;
+    for (const model of brand.models) {
+      keys.add(normalizeVehicleKey(brand.company, model));
+    }
+  }
+  for (const v of customVehicles) {
+    keys.add(normalizeVehicleKey(v.company, v.model));
+  }
+  return keys;
+}
+
 export async function addCustomVehicle(company: string, model: string): Promise<CustomVehicle> {
   if (!isOwnerAuthenticated()) {
     throw new Error('Unauthorized: Only the Owner can add vehicles.');
   }
 
-  const cleanCompany = company.trim();
-  const cleanModel = model.trim();
+  const cleanCompany = normalizeText(company);
+  const cleanModel = normalizeText(model);
   if (!cleanCompany || !cleanModel) {
     throw new Error('Company and model name are required.');
   }
 
   const current = await syncCustomVehiclesFromSupabase();
-  const duplicate = current.some(
-    (v) =>
-      v.company.toLowerCase() === cleanCompany.toLowerCase() &&
-      v.model.toLowerCase() === cleanModel.toLowerCase()
-  );
-  if (duplicate) {
+  const seen = buildExistingVehicleKeySet(current);
+  if (seen.has(normalizeVehicleKey(cleanCompany, cleanModel))) {
     throw new Error(`"${cleanCompany} ${cleanModel}" already exists.`);
   }
 
@@ -131,21 +155,19 @@ export async function addCustomVehiclesBulk(
   }
 
   const current = await syncCustomVehiclesFromSupabase();
-  const seen = new Set(
-    current.map((v) => `${v.company.toLowerCase()}::${v.model.toLowerCase()}`)
-  );
+  const seen = buildExistingVehicleKeySet(current);
 
   const toAdd: CustomVehicle[] = [];
   let skippedCount = 0;
 
   for (const entry of entries) {
-    const cleanCompany = (entry.company || '').trim();
-    const cleanModel = (entry.model || '').trim();
+    const cleanCompany = normalizeText(entry.company);
+    const cleanModel = normalizeText(entry.model);
     if (!cleanCompany || !cleanModel) {
       skippedCount++;
       continue;
     }
-    const key = `${cleanCompany.toLowerCase()}::${cleanModel.toLowerCase()}`;
+    const key = normalizeVehicleKey(cleanCompany, cleanModel);
     if (seen.has(key)) {
       skippedCount++;
       continue;

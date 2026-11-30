@@ -242,10 +242,19 @@ export interface WhatsAppNotificationOverrides {
   duration?: number;
 }
 
+export interface ConfirmOptions {
+  title: string;
+  message: string;
+  confirmText?: string;
+  cancelText?: string;
+  variant?: 'danger' | 'warning' | 'info';
+}
+
 interface NotificationContextValue {
   notify: (options: NotificationOptions) => string;
   update: (id: string, options: Partial<NotificationOptions>) => void;
   dismiss: (id: string) => void;
+  confirm: (options: ConfirmOptions) => Promise<boolean>;
   notifyWhatsAppState: (
     state: WhatsAppNotificationState,
     existingId?: string,
@@ -590,9 +599,41 @@ export const NotificationProvider: React.FC<React.PropsWithChildren> = ({ childr
     [notify, update]
   );
 
+  const [confirmState, setConfirmState] = useState<{
+    options: ConfirmOptions;
+    resolve: (result: boolean) => void;
+  } | null>(null);
+
+  const confirm = useCallback((options: ConfirmOptions) => {
+    return new Promise<boolean>((resolve) => {
+      setConfirmState({ options, resolve });
+    });
+  }, []);
+
+  const handleConfirmClose = useCallback(
+    (result: boolean) => {
+      setConfirmState((prev) => {
+        if (prev) prev.resolve(result);
+        return null;
+      });
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (!confirmState) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        handleConfirmClose(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [confirmState, handleConfirmClose]);
+
   const value = useMemo(
-    () => ({ notify, update, dismiss, notifyWhatsAppState }),
-    [dismiss, notify, update, notifyWhatsAppState]
+    () => ({ notify, update, dismiss, confirm, notifyWhatsAppState }),
+    [dismiss, notify, update, confirm, notifyWhatsAppState]
   );
 
   return (
@@ -668,6 +709,78 @@ export const NotificationProvider: React.FC<React.PropsWithChildren> = ({ childr
           );
         })}
       </div>
+
+      {/* App-styled Confirmation Dialog (replaces browser window.confirm) */}
+      {confirmState && (
+        <div
+          className="fixed inset-0 z-[260] flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs"
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="app-confirm-title"
+          aria-describedby="app-confirm-message"
+          onClick={() => handleConfirmClose(false)}
+        >
+          <div
+            className="w-full max-w-sm bg-white dark:bg-[#0A0A0A] border border-slate-200 dark:border-[#1F1F1F] rounded-2xl shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-5 flex items-start gap-3.5">
+              <div
+                className={`shrink-0 w-10 h-10 rounded-xl flex items-center justify-center ${
+                  confirmState.options.variant === 'warning'
+                    ? 'bg-amber-100 text-amber-600 dark:bg-amber-950/70 dark:text-amber-400'
+                    : confirmState.options.variant === 'info'
+                    ? 'bg-blue-100 text-blue-600 dark:bg-blue-950/70 dark:text-blue-400'
+                    : 'bg-rose-100 text-rose-600 dark:bg-rose-950/70 dark:text-rose-400'
+                }`}
+              >
+                {confirmState.options.variant === 'info' ? (
+                  <Info size={20} />
+                ) : (
+                  <AlertTriangle size={20} />
+                )}
+              </div>
+              <div className="min-w-0 flex-1">
+                <h3
+                  id="app-confirm-title"
+                  className="text-sm font-black text-slate-900 dark:text-white tracking-tight"
+                >
+                  {confirmState.options.title}
+                </h3>
+                <p
+                  id="app-confirm-message"
+                  className="mt-1 text-xs font-medium leading-relaxed text-slate-600 dark:text-neutral-300 break-words"
+                >
+                  {confirmState.options.message}
+                </p>
+              </div>
+            </div>
+            <div className="px-5 py-3.5 bg-slate-50 dark:bg-[#121212] border-t border-slate-200 dark:border-[#1F1F1F] flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => handleConfirmClose(false)}
+                className="px-4 min-h-[38px] rounded-xl border border-slate-300 dark:border-[#262626] bg-white dark:bg-[#1A1A1A] text-xs font-bold text-slate-700 dark:text-neutral-300 hover:bg-slate-100 dark:hover:bg-[#242424] cursor-pointer transition-colors"
+              >
+                {confirmState.options.cancelText || 'Cancel'}
+              </button>
+              <button
+                type="button"
+                autoFocus
+                onClick={() => handleConfirmClose(true)}
+                className={`px-4 min-h-[38px] rounded-xl text-xs font-extrabold uppercase tracking-wider cursor-pointer transition-colors ${
+                  confirmState.options.variant === 'info'
+                    ? 'bg-slate-900 dark:bg-white text-white dark:text-black hover:opacity-90'
+                    : confirmState.options.variant === 'warning'
+                    ? 'bg-amber-600 hover:bg-amber-700 text-white'
+                    : 'bg-rose-600 hover:bg-rose-700 text-white'
+                }`}
+              >
+                {confirmState.options.confirmText || 'Confirm'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </NotificationContext.Provider>
   );
 };

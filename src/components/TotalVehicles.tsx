@@ -59,7 +59,7 @@ export const TotalVehicles: React.FC<TotalVehiclesProps> = ({
 
   const menuRef = useRef<HTMLDivElement>(null);
 
-  
+
   const handleDeleteRecord = async () => {
     if (!selectedDeleteRecord || mode !== 'owner') return;
 
@@ -223,7 +223,14 @@ export const TotalVehicles: React.FC<TotalVehiclesProps> = ({
       fileLabel += `_Filtered`;
     }
 
-    exportJobsToExcel(filteredRecords, fileLabel);
+    const exported = exportJobsToExcel(filteredRecords, fileLabel);
+    if (!exported) {
+      notify({
+        type: 'warning',
+        title: 'Nothing to Export',
+        message: 'No vehicle records available to export.',
+      });
+    }
   };
 
   return (
@@ -426,7 +433,7 @@ export const TotalVehicles: React.FC<TotalVehiclesProps> = ({
                   {filteredRecords.map((item, index) => {
                     const isLastRow = index === filteredRecords.length - 1 && filteredRecords.length > 1;
                     return (
-                      <tr 
+                      <tr
                         key={item.id}
                         className="hover:bg-slate-50/80 dark:hover:bg-[#141414] transition-colors relative"
                       >
@@ -487,9 +494,8 @@ export const TotalVehicles: React.FC<TotalVehiclesProps> = ({
                             {activeMenuId === item.id && (
                               <div
                                 ref={menuRef}
-                                className={`absolute right-0 ${
-                                  isLastRow ? 'bottom-full mb-1' : 'top-full mt-1'
-                                } z-50 w-40 sm:w-44 bg-white dark:bg-[#121212] border border-slate-200 dark:border-[#262626] rounded-xl shadow-2xl p-1 text-left animate-fade-in transition-colors`}
+                                className={`absolute right-0 ${isLastRow ? 'bottom-full mb-1' : 'top-full mt-1'
+                                  } z-50 w-40 sm:w-44 bg-white dark:bg-[#121212] border border-slate-200 dark:border-[#262626] rounded-xl shadow-2xl p-1 text-left animate-fade-in transition-colors`}
                               >
                                 <button
                                   onClick={async () => {
@@ -571,20 +577,20 @@ export const TotalVehicles: React.FC<TotalVehiclesProps> = ({
                                   EDIT
                                 </button>
 
-                                                                  {mode === 'owner' && (
-                                    <button
-                                      onClick={() => {
-                                        setActiveMenuId(null);
-                                        setDeleteError(null);
-                                        setSelectedDeleteRecord(item);
-                                      }}
-                                      className="w-full h-8 px-2.5 rounded-lg text-[11px] font-bold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 flex items-center justify-start gap-2 tracking-wider uppercase transition-colors cursor-pointer whitespace-nowrap"
-                                    >
-                                      <Trash2 size={13} />
-                                      DELETE
-                                    </button>
-                                  )}
+                                {mode === 'owner' && (
                                   <button
+                                    onClick={() => {
+                                      setActiveMenuId(null);
+                                      setDeleteError(null);
+                                      setSelectedDeleteRecord(item);
+                                    }}
+                                    className="w-full h-8 px-2.5 rounded-lg text-[11px] font-bold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 flex items-center justify-start gap-2 tracking-wider uppercase transition-colors cursor-pointer whitespace-nowrap"
+                                  >
+                                    <Trash2 size={13} />
+                                    DELETE
+                                  </button>
+                                )}
+                                <button
                                   onClick={() => setActiveMenuId(null)}
                                   className="w-full h-8 px-2.5 rounded-lg text-[11px] font-bold text-slate-500 dark:text-neutral-400 hover:bg-slate-100 dark:hover:bg-[#1C1C1C] flex items-center justify-start tracking-wider uppercase transition-colors cursor-pointer whitespace-nowrap"
                                 >
@@ -607,7 +613,7 @@ export const TotalVehicles: React.FC<TotalVehiclesProps> = ({
       {/* VEHICLE DETAILS MODAL */}
       {selectedVehicleDetails && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          <div 
+          <div
             className="fixed inset-0 bg-black/60 backdrop-blur-xs"
             onClick={() => setSelectedVehicleDetails(null)}
           />
@@ -714,7 +720,7 @@ export const TotalVehicles: React.FC<TotalVehiclesProps> = ({
         />
       )}
 
-      
+
       {selectedDeleteRecord && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="delete-vehicle-title">
           <div
@@ -759,7 +765,7 @@ export const TotalVehicles: React.FC<TotalVehiclesProps> = ({
         </div>
       )}
 
-        {/* LINKED WHATSAPP DEVICE MODAL */}
+      {/* LINKED WHATSAPP DEVICE MODAL */}
       <WhatsAppSettingsModal
         isOpen={showWhatsAppSettingsModal}
         onClose={() => setShowWhatsAppSettingsModal(false)}

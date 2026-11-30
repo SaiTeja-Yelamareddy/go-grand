@@ -19,10 +19,9 @@ function getCustomerVehicleGroupKey(record: JobRecord): string {
   return `${cleanPhone}__${cleanName}`;
 }
 
-export function exportJobsToExcel(records: JobRecord[], filename: string) {
+export function exportJobsToExcel(records: JobRecord[], filename: string): boolean {
   if (!records || records.length === 0) {
-    alert('No vehicle records available to export.');
-    return;
+    return false;
   }
 
   // 1. Calculate all-time historical visit counts for every customer+vehicle across the entire database
@@ -136,4 +135,5 @@ export function exportJobsToExcel(records: JobRecord[], filename: string) {
   XLSX.utils.book_append_sheet(workbook, worksheet, 'Vehicle Summary');
 
   XLSX.writeFile(workbook, `${filename}.xlsx`);
+  return true;
 }

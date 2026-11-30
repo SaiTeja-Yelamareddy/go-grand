@@ -128,8 +128,14 @@ export const TodaysVehicles: React.FC<TodaysVehiclesProps> = ({
   };
 
   const handleDownloadExcel = () => {
-    if (records.length === 0) return;
-    exportJobsToExcel(records, `GO_GRAND_Todays_Vehicles_${getISTDateKey(new Date())}`);
+    const exported = exportJobsToExcel(records, `GO_GRAND_Todays_Vehicles_${getISTDateKey(new Date())}`);
+    if (!exported) {
+      notify({
+        type: 'warning',
+        title: 'Nothing to Export',
+        message: 'No vehicle records available to export.',
+      });
+    }
   };
 
   const formatDate = (isoString: string) => {

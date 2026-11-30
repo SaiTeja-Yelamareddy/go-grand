@@ -27,7 +27,7 @@ const formatDisplayPhone = (rawNumber?: string | null) => {
 };
 
 export const WhatsAppSettingsModal: React.FC<WhatsAppSettingsModalProps> = ({ isOpen, onClose }) => {
-  const { notifyWhatsAppState } = useNotifications();
+  const { notifyWhatsAppState, confirm } = useNotifications();
   const [status, setStatus] = useState<'connecting' | 'qr_ready' | 'connected' | 'logged_out' | 'reconnecting' | 'error'>('connecting');
   const [connectedUser, setConnectedUser] = useState<string | null>(null);
   const [qrCode, setQrCode] = useState<string | null>(null);
@@ -279,7 +279,13 @@ export const WhatsAppSettingsModal: React.FC<WhatsAppSettingsModalProps> = ({ is
   };
 
   const handleLogout = async () => {
-    if (!window.confirm('Are you sure you want to unlink your WhatsApp account?')) return;
+    const ok = await confirm({
+      title: 'Unlink WhatsApp',
+      message: 'Are you sure you want to unlink your WhatsApp account?',
+      confirmText: 'Unlink',
+      variant: 'danger',
+    });
+    if (!ok) return;
     setIsLoading(true);
     setStatus('connecting');
     setConnectedUser(null);

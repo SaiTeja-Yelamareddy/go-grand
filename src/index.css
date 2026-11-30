@@ -298,188 +298,179 @@ html.dark .printable-invoice-card .sticky.top-0 button.bg-\[\#25D366\] span {
 }
 
 /* ==========================================================================
-   USER CUSTOM THEME COLORS (active only when user enables custom theme)
+   USER CUSTOM THEME COLORS (per-element independent overrides)
    ========================================================================== */
-html[data-custom-theme="true"] body,
-html[data-custom-theme="true"] .min-h-screen {
+html[data-ct-bg="true"] body,
+html[data-ct-bg="true"] .min-h-screen {
   background-color: var(--custom-bg) !important;
-  color: var(--custom-text) !important;
 }
 
-html[data-custom-theme="true"] header {
+html[data-ct-header="true"] header {
   background-color: var(--custom-header) !important;
-  color: var(--custom-header-text) !important;
+}
+
+html[data-ct-border="true"] header {
   border-bottom-color: var(--custom-border) !important;
 }
 
-html[data-custom-theme="true"] header h1,
-html[data-custom-theme="true"] header p,
-html[data-custom-theme="true"] header span,
-html[data-custom-theme="true"] header button {
+html[data-ct-header-text="true"] header,
+html[data-ct-header-text="true"] header h1,
+html[data-ct-header-text="true"] header p,
+html[data-ct-header-text="true"] header span,
+html[data-ct-header-text="true"] header button {
   color: var(--custom-header-text) !important;
 }
 
-html[data-custom-theme="true"] .bg-white,
-html[data-custom-theme="true"] .bg-slate-100,
-html[data-custom-theme="true"].dark .dark\:bg-black,
-html[data-custom-theme="true"].dark .dark\:bg-\[\#050505\],
-html[data-custom-theme="true"].dark .dark\:bg-\[\#0A0A0A\],
-html[data-custom-theme="true"].dark .dark\:bg-\[\#0F0F0F\],
-html[data-custom-theme="true"].dark .dark\:bg-neutral-900,
-html[data-custom-theme="true"].dark .dark\:bg-neutral-950,
-html[data-custom-theme="true"] form.rounded-2xl,
-html[data-custom-theme="true"] table,
-html[data-custom-theme="true"] tbody tr {
+html[data-ct-card="true"] .bg-white,
+html[data-ct-card="true"] .bg-slate-100,
+html[data-ct-card="true"].dark .dark\:bg-black,
+html[data-ct-card="true"].dark .dark\:bg-\[\#050505\],
+html[data-ct-card="true"].dark .dark\:bg-\[\#0A0A0A\],
+html[data-ct-card="true"].dark .dark\:bg-\[\#0F0F0F\],
+html[data-ct-card="true"].dark .dark\:bg-neutral-900,
+html[data-ct-card="true"].dark .dark\:bg-neutral-950,
+html[data-ct-card="true"] form.rounded-2xl,
+html[data-ct-card="true"] table,
+html[data-ct-card="true"] tbody tr,
+html[data-ct-card="true"] #navigation-drawer {
   background-color: var(--custom-card) !important;
+}
+
+html[data-ct-border="true"] .bg-white,
+html[data-ct-border="true"].dark .dark\:bg-\[\#0A0A0A\],
+html[data-ct-border="true"] form.rounded-2xl,
+html[data-ct-border="true"] table,
+html[data-ct-border="true"] tbody tr,
+html[data-ct-border="true"] td,
+html[data-ct-border="true"] th,
+html[data-ct-border="true"] #navigation-drawer,
+html[data-ct-border="true"] #navigation-drawer button:not([aria-current="page"]),
+html[data-ct-border="true"] input:not([type="checkbox"]):not([type="color"]),
+html[data-ct-border="true"] select,
+html[data-ct-border="true"] textarea {
   border-color: var(--custom-border) !important;
 }
 
-html[data-custom-theme="true"] form.rounded-2xl,
-html[data-custom-theme="true"] .bg-white.rounded-2xl {
-  box-shadow: 0 8px 24px -8px rgba(0, 0, 0, 0.22) !important;
-}
-
-html[data-custom-theme="true"] thead tr,
-html[data-custom-theme="true"] th,
-html[data-custom-theme="true"] .bg-slate-50,
-html[data-custom-theme="true"].dark .dark\:bg-\[\#121212\],
-html[data-custom-theme="true"].dark .dark\:bg-\[\#141414\],
-html[data-custom-theme="true"].dark .dark\:bg-\[\#1A1A1A\] {
+html[data-ct-input-bg="true"] thead tr,
+html[data-ct-input-bg="true"] th,
+html[data-ct-input-bg="true"] .bg-slate-50,
+html[data-ct-input-bg="true"].dark .dark\:bg-\[\#121212\],
+html[data-ct-input-bg="true"].dark .dark\:bg-\[\#141414\],
+html[data-ct-input-bg="true"].dark .dark\:bg-\[\#1A1A1A\],
+html[data-ct-input-bg="true"] #navigation-drawer button:not([aria-current="page"]),
+html[data-ct-input-bg="true"] input:not([type="checkbox"]):not([type="color"]),
+html[data-ct-input-bg="true"] select,
+html[data-ct-input-bg="true"] textarea {
   background-color: var(--custom-input-bg) !important;
-  border-color: var(--custom-border) !important;
-  color: var(--custom-text) !important;
 }
 
-html[data-custom-theme="true"] input:not([type="checkbox"]):not([type="color"]),
-html[data-custom-theme="true"] select,
-html[data-custom-theme="true"] textarea {
-  background-color: var(--custom-input-bg) !important;
-  border-color: var(--custom-border) !important;
-  color: var(--custom-text) !important;
-}
-
-html[data-custom-theme="true"] input::placeholder,
-html[data-custom-theme="true"] select::placeholder,
-html[data-custom-theme="true"] textarea::placeholder,
-html[data-custom-theme="true"] .text-slate-500,
-html[data-custom-theme="true"].dark .dark\:text-neutral-400 {
+html[data-ct-muted-text="true"] input::placeholder,
+html[data-ct-muted-text="true"] select::placeholder,
+html[data-ct-muted-text="true"] textarea::placeholder,
+html[data-ct-muted-text="true"] .text-slate-500,
+html[data-ct-muted-text="true"].dark .dark\:text-neutral-400 {
   color: var(--custom-muted-text) !important;
 }
 
-html[data-custom-theme="true"] h1,
-html[data-custom-theme="true"] h2,
-html[data-custom-theme="true"] h3,
-html[data-custom-theme="true"] label,
-html[data-custom-theme="true"] td,
-html[data-custom-theme="true"] th,
-html[data-custom-theme="true"] .text-slate-900,
-html[data-custom-theme="true"] .text-slate-800,
-html[data-custom-theme="true"] .text-slate-700,
-html[data-custom-theme="true"] .text-\[\#111111\],
-html[data-custom-theme="true"].dark .dark\:text-white,
-html[data-custom-theme="true"].dark .dark\:text-neutral-100,
-html[data-custom-theme="true"].dark .dark\:text-neutral-200,
-html[data-custom-theme="true"].dark .dark\:text-neutral-300 {
+html[data-ct-text="true"] body,
+html[data-ct-text="true"] h1,
+html[data-ct-text="true"] h2,
+html[data-ct-text="true"] h3,
+html[data-ct-text="true"] label,
+html[data-ct-text="true"] td,
+html[data-ct-text="true"] th,
+html[data-ct-text="true"] input:not([type="checkbox"]):not([type="color"]),
+html[data-ct-text="true"] select,
+html[data-ct-text="true"] textarea,
+html[data-ct-text="true"] .text-slate-900,
+html[data-ct-text="true"] .text-slate-800,
+html[data-ct-text="true"] .text-slate-700,
+html[data-ct-text="true"] .text-\[\#111111\],
+html[data-ct-text="true"].dark .dark\:text-white,
+html[data-ct-text="true"].dark .dark\:text-neutral-100,
+html[data-ct-text="true"].dark .dark\:text-neutral-200,
+html[data-ct-text="true"].dark .dark\:text-neutral-300,
+html[data-ct-text="true"] #navigation-drawer,
+html[data-ct-text="true"] #navigation-drawer button:not([aria-current="page"]),
+html[data-ct-text="true"] #navigation-drawer button:not([aria-current="page"]) span {
   color: var(--custom-text) !important;
 }
 
-html[data-custom-theme="true"] #navigation-drawer {
-  background-color: var(--custom-card) !important;
-  color: var(--custom-text) !important;
-  border-color: var(--custom-border) !important;
+/* Independent Table & Navigation Drawer overrides (higher specificity than general card/text) */
+html[data-ct-th-bg="true"] thead tr,
+html[data-ct-th-bg="true"] th {
+  background-color: var(--custom-th-bg) !important;
 }
 
-html[data-custom-theme="true"] #navigation-drawer button:not([aria-current="page"]) {
-  background-color: var(--custom-input-bg) !important;
-  color: var(--custom-text) !important;
-  border-color: var(--custom-border) !important;
-  transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+html[data-ct-th-text="true"] thead tr,
+html[data-ct-th-text="true"] th {
+  color: var(--custom-th-text) !important;
 }
 
-html[data-custom-theme="true"] #navigation-drawer button:not([aria-current="page"]):hover {
-  background-color: color-mix(in srgb, var(--custom-accent) 15%, var(--custom-input-bg)) !important;
-  border-color: var(--custom-accent) !important;
+html[data-ct-tr-bg="true"] tbody tr {
+  background-color: var(--custom-tr-bg) !important;
 }
 
-html[data-custom-theme="true"] #navigation-drawer button:not([aria-current="page"]) span {
-  color: var(--custom-text) !important;
+html[data-ct-tr-text="true"] tbody tr,
+html[data-ct-tr-text="true"] tbody td {
+  color: var(--custom-tr-text) !important;
 }
 
-html[data-custom-theme="true"] #navigation-drawer button:not([aria-current="page"]) {
-  background-color: var(--custom-input-bg) !important;
-  color: var(--custom-text) !important;
-  border-color: var(--custom-border) !important;
+html[data-ct-drawer-bg="true"] #navigation-drawer {
+  background-color: var(--custom-drawer-bg) !important;
 }
 
-html[data-custom-theme="true"] #navigation-drawer button:not([aria-current="page"]) span {
-  color: var(--custom-text) !important;
+html[data-ct-drawer-text="true"] #navigation-drawer,
+html[data-ct-drawer-text="true"] #navigation-drawer p,
+html[data-ct-drawer-text="true"] #navigation-drawer button:not([aria-current="page"]),
+html[data-ct-drawer-text="true"] #navigation-drawer button:not([aria-current="page"]) span {
+  color: var(--custom-drawer-text) !important;
 }
 
-html[data-custom-theme="true"] #navigation-drawer button[aria-current="page"] {
+html[data-ct-accent="true"] #navigation-drawer button[aria-current="page"],
+html[data-ct-accent="true"] button.bg-slate-900,
+html[data-ct-accent="true"].dark button.dark\:bg-white,
+html[data-ct-accent="true"] button.bg-\[\#111111\] {
   background-color: var(--custom-accent) !important;
-  color: var(--custom-accent-text) !important;
   border-color: var(--custom-accent) !important;
 }
 
-html[data-custom-theme="true"] #navigation-drawer button[aria-current="page"]:hover {
-  filter: brightness(1.08);
-}
-
-html[data-custom-theme="true"] #navigation-drawer button[aria-current="page"] span {
+html[data-ct-accent-text="true"] #navigation-drawer button[aria-current="page"],
+html[data-ct-accent-text="true"] #navigation-drawer button[aria-current="page"] span,
+html[data-ct-accent-text="true"] button.bg-slate-900,
+html[data-ct-accent-text="true"].dark button.dark\:bg-white,
+html[data-ct-accent-text="true"] button.bg-\[\#111111\] {
   color: var(--custom-accent-text) !important;
 }
 
-html[data-custom-theme="true"] tbody tr {
-  transition: background-color 0.15s ease;
-}
-
-html[data-custom-theme="true"] tbody tr:hover {
-  background-color: color-mix(in srgb, var(--custom-accent) 10%, var(--custom-card)) !important;
-}
-
-html[data-custom-theme="true"] #navigation-drawer {
-  background-color: var(--custom-card) !important;
-  color: var(--custom-text) !important;
-  border-color: var(--custom-border) !important;
-}
-
-html[data-custom-theme="true"] #navigation-drawer button[aria-current="page"] {
-  background-color: var(--custom-accent) !important;
-  color: var(--custom-accent-text) !important;
-  border-color: var(--custom-accent) !important;
-}
-
-html[data-custom-theme="true"] #navigation-drawer button[aria-current="page"] span {
-  color: var(--custom-accent-text) !important;
-}
-
-html[data-custom-theme="true"] tbody tr {
-  transition: background-color 0.15s ease;
-}
-
-html[data-custom-theme="true"] tbody tr:hover {
-  background-color: color-mix(in srgb, var(--custom-accent) 10%, var(--custom-card)) !important;
-}
-
+html[data-custom-theme="true"] tbody tr,
+html[data-custom-theme="true"] #navigation-drawer button,
 html[data-custom-theme="true"] button.bg-slate-900,
 html[data-custom-theme="true"].dark button.dark\:bg-white,
 html[data-custom-theme="true"] button.bg-\[\#111111\] {
-  background-color: var(--custom-accent) !important;
-  color: var(--custom-accent-text) !important;
-  border-color: var(--custom-accent) !important;
-  transition: filter 0.15s ease, transform 0.15s ease;
+  transition: background-color 0.15s ease, border-color 0.15s ease, filter 0.15s ease, transform 0.15s ease;
 }
 
-html[data-custom-theme="true"] button.bg-slate-900:hover,
-html[data-custom-theme="true"].dark button.dark\:bg-white:hover,
-html[data-custom-theme="true"] button.bg-\[\#111111\]:hover {
+html[data-ct-accent="true"] #navigation-drawer button:not([aria-current="page"]):hover {
+  background-color: color-mix(in srgb, var(--custom-accent) 15%, var(--custom-input-bg, transparent)) !important;
+  border-color: var(--custom-accent) !important;
+}
+
+html[data-ct-accent="true"] tbody tr:hover {
+  background-color: color-mix(in srgb, var(--custom-accent) 10%, var(--custom-card, transparent)) !important;
+}
+
+html[data-ct-accent="true"] button.bg-slate-900:hover,
+html[data-ct-accent="true"].dark button.dark\:bg-white:hover,
+html[data-ct-accent="true"] button.bg-\[\#111111\]:hover,
+html[data-ct-accent="true"] #navigation-drawer button[aria-current="page"]:hover {
   filter: brightness(1.1);
 }
 
-html[data-custom-theme="true"] button.hover\:bg-slate-50:hover,
-html[data-custom-theme="true"] button.hover\:bg-slate-100:hover,
-html[data-custom-theme="true"].dark button.dark\:hover\:bg-\[\#1A1A1A\]:hover,
-html[data-custom-theme="true"].dark button.dark\:hover\:bg-\[\#1C1C1C\]:hover,
-html[data-custom-theme="true"].dark button.dark\:hover\:bg-\[\#252525\]:hover {
-  background-color: color-mix(in srgb, var(--custom-accent) 14%, var(--custom-card)) !important;
+html[data-ct-accent="true"] button.hover\:bg-slate-50:hover,
+html[data-ct-accent="true"] button.hover\:bg-slate-100:hover,
+html[data-ct-accent="true"].dark button.dark\:hover\:bg-\[\#1A1A1A\]:hover,
+html[data-ct-accent="true"].dark button.dark\:hover\:bg-\[\#1C1C1C\]:hover,
+html[data-ct-accent="true"].dark button.dark\:hover\:bg-\[\#252525\]:hover {
+  background-color: color-mix(in srgb, var(--custom-accent) 14%, var(--custom-card, transparent)) !important;
 }

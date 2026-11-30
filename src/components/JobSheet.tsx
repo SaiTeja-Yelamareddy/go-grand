@@ -648,6 +648,17 @@ export const JobSheet: React.FC<JobSheetProps> = ({
                 <input
                   ref={vehicleNumberInputRef}
                   type="text"
+                  inputMode={(() => {
+                    const compact = formData.vehicleNumber.replace(/[^A-Z0-9]/gi, '');
+                    const len = compact.length;
+                    if (len < 2) return 'text';
+                    if (len < 4) return 'numeric';
+                    const tail = compact.slice(4);
+                    if (len < 6 && !/\d/.test(tail)) return 'text';
+                    return 'numeric';
+                  })()}
+                  autoCapitalize="characters"
+                  autoCorrect="off"
                   enterKeyHint="next"
                   value={formData.vehicleNumber}
                   onChange={(e) => handleChange('vehicleNumber', e.target.value.toUpperCase())}

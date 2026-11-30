@@ -124,7 +124,19 @@ export const JobSheet: React.FC<JobSheetProps> = ({
 
 
   const [showVehicleSuggestions, setShowVehicleSuggestions] = useState<boolean>(false);
+  const [showLocationSuggestions, setShowLocationSuggestions] = useState<boolean>(false);
+  const locationDropdownRef = useRef<HTMLDivElement>(null);
   const [customVehicles, setCustomVehicles] = useState<CustomVehicle[]>(() => getCustomVehicles());
+
+  useEffect(() => {
+    const handleOutside = (event: MouseEvent) => {
+      if (locationDropdownRef.current && !locationDropdownRef.current.contains(event.target as Node)) {
+        setShowLocationSuggestions(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, []);
 
   useEffect(() => {
     syncCustomVehiclesFromSupabase()
@@ -818,7 +830,7 @@ export const JobSheet: React.FC<JobSheetProps> = ({
             </div>
 
             {/* Location Input */}
-            <div className="space-y-1.5 pt-0.5">
+            <div ref={locationDropdownRef} className="space-y-1.5 pt-0.5 relative">
               <label className="block text-xs font-bold text-slate-800 dark:text-neutral-200 uppercase tracking-wide">
                 Location
               </label>
@@ -830,13 +842,63 @@ export const JobSheet: React.FC<JobSheetProps> = ({
                   ref={locationInputRef}
                   type="text"
                   enterKeyHint="next"
+                  autoComplete="off"
                   value={formData.location}
-                  onChange={(e) => handleChange('location', e.target.value)}
-                  onKeyDown={(e) => focusNextOnEnter(e, servicePickerBtnRef)}
-                  placeholder="e.g. Wash Bay 02 / Detailing Booth A"
+                  onFocus={() => setShowLocationSuggestions(true)}
+                  onChange={(e) => {
+                    handleChange('location', e.target.value);
+                    setShowLocationSuggestions(true);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      setShowLocationSuggestions(false);
+                      return;
+                    }
+                    focusNextOnEnter(e, servicePickerBtnRef, () => setShowLocationSuggestions(false));
+                  }}
+                  placeholder="e.g. Chittoor / Wash Bay 02"
                   className="w-full rounded-xl border-none pl-10 pr-3.5 py-2.5 text-xs font-semibold text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-neutral-500 focus:ring-0 focus:outline-none bg-transparent"
                 />
               </div>
+
+              {showLocationSuggestions && (
+                <div className="absolute left-0 right-0 top-full mt-1.5 z-30 bg-white dark:bg-[#121212] border border-slate-300 dark:border-neutral-800 rounded-xl shadow-lg overflow-hidden divide-y divide-slate-100 dark:divide-neutral-900">
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      handleChange('location', 'Chittoor');
+                      setShowLocationSuggestions(false);
+                    }}
+                    className="w-full px-3.5 py-2.5 text-left text-xs font-bold text-slate-800 dark:text-neutral-200 hover:bg-slate-100 dark:hover:bg-[#1C1C1C] transition-colors cursor-pointer flex items-center justify-between"
+                  >
+                    <span className="flex items-center gap-2">
+                      <MapPin size={13} className="text-slate-400 dark:text-neutral-500 shrink-0" />
+                      <span>Chittoor</span>
+                    </span>
+                    {formData.location.trim().toLowerCase() === 'chittoor' && (
+                      <Check size={14} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      handleChange('location', 'Others');
+                      setShowLocationSuggestions(false);
+                    }}
+                    className="w-full px-3.5 py-2.5 text-left text-xs font-bold text-slate-800 dark:text-neutral-200 hover:bg-slate-100 dark:hover:bg-[#1C1C1C] transition-colors cursor-pointer flex items-center justify-between"
+                  >
+                    <span className="flex items-center gap-2">
+                      <MapPin size={13} className="text-slate-400 dark:text-neutral-500 shrink-0" />
+                      <span>Others</span>
+                    </span>
+                    {formData.location.trim().toLowerCase() === 'others' && (
+                      <Check size={14} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    )}
+                  </button>
+                </div>
+              )}
             </div>
 
             {/* Primary Package / Service Selection */}

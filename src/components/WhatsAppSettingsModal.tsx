@@ -2,10 +2,10 @@ import React, { useState, useEffect, useRef } from 'react';
 import { CheckCircle2, RefreshCw, LogOut, Send, Smartphone, AlertCircle, X, Server, Globe } from 'lucide-react';
 import { io, Socket } from 'socket.io-client';
 import {
-  getSupabaseAccessToken,
   getWhatsAppBackendUrl,
   probeWhatsAppBackendHealth,
 } from '../config/apiConfig';
+import { authenticatedFetch, getSupabaseAccessToken } from '../config/authConfig';
 import { sendWhatsAppMessageViaBackend, classifyWhatsAppError } from '../utils/invoiceUtils';
 import { useNotifications } from './NotificationSystem';
 
@@ -76,9 +76,8 @@ export const WhatsAppSettingsModal: React.FC<WhatsAppSettingsModalProps> = ({ is
       const token = await getSupabaseAccessToken();
       if (token) {
         console.log(`[WHATSAPP HEALTH] GET ${activeBackendUrl}/api/whatsapp/status`);
-        const res = await fetch(`${activeBackendUrl}/api/whatsapp/status`, {
+        const res = await authenticatedFetch(`${activeBackendUrl}/api/whatsapp/status`, {
           method: 'GET',
-          headers: { Authorization: `Bearer ${token}` },
           signal: controller.signal,
         });
 
@@ -146,7 +145,7 @@ export const WhatsAppSettingsModal: React.FC<WhatsAppSettingsModalProps> = ({ is
     setIsLoading(true);
     try {
       console.log(`[WHATSAPP HEALTH] POST ${activeBackendUrl}/api/whatsapp/connect`);
-      const res = await fetch(`${activeBackendUrl}/api/whatsapp/connect`, {
+      const res = await authenticatedFetch(`${activeBackendUrl}/api/whatsapp/connect`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ force: true }),
@@ -286,7 +285,7 @@ export const WhatsAppSettingsModal: React.FC<WhatsAppSettingsModalProps> = ({ is
     setConnectedUser(null);
     setQrCode(null);
     try {
-      const res = await fetch(`${activeBackendUrl}/api/whatsapp/logout`, { method: 'POST' });
+      const res = await authenticatedFetch(`${activeBackendUrl}/api/whatsapp/logout`, { method: 'POST' });
       if (res.ok) {
         // Immediately request fresh QR code via socket and backend trigger without waiting
         if (socketRef.current?.connected) {
@@ -547,7 +546,7 @@ export const WhatsAppSettingsModal: React.FC<WhatsAppSettingsModalProps> = ({ is
                     onClick={async () => {
                       setIsLoading(true);
                       try {
-                        await fetch(`${activeBackendUrl}/api/whatsapp/logout`, { method: 'POST' });
+                        await authenticatedFetch(`${activeBackendUrl}/api/whatsapp/logout`, { method: 'POST' });
                         await handleManualConnect();
                       } finally {
                         setIsLoading(false);

@@ -1,10 +1,10 @@
 import React, { createContext, useContext, useEffect, useState, useRef } from 'react';
 import { io, Socket } from 'socket.io-client';
 import {
-  getSupabaseAccessToken,
   getWhatsAppBackendUrl,
   probeWhatsAppBackendHealth,
 } from '../config/apiConfig';
+import { authenticatedFetch, getSupabaseAccessToken } from '../config/authConfig';
 import { useNotifications } from '../components/NotificationSystem';
 
 interface WhatsAppContextType {
@@ -63,9 +63,8 @@ export const WhatsAppProvider: React.FC<React.PropsWithChildren> = ({ children }
     try {
       const token = await getSupabaseAccessToken();
       if (token) {
-        const res = await fetch(`${activeBackendUrl}/api/whatsapp/status`, {
+        const res = await authenticatedFetch(`${activeBackendUrl}/api/whatsapp/status`, {
           method: 'GET',
-          headers: { Authorization: `Bearer ${token}` },
           signal: controller.signal,
         });
 
@@ -153,7 +152,7 @@ export const WhatsAppProvider: React.FC<React.PropsWithChildren> = ({ children }
   const handleManualConnect = async () => {
     setIsLoading(true);
     try {
-      const res = await fetch(`${activeBackendUrl}/api/whatsapp/connect`, { method: 'POST' });
+      const res = await authenticatedFetch(`${activeBackendUrl}/api/whatsapp/connect`, { method: 'POST' });
       if (res.ok) {
         const data = await res.json();
         setServerOnline(true);
@@ -177,7 +176,7 @@ export const WhatsAppProvider: React.FC<React.PropsWithChildren> = ({ children }
     if (!window.confirm('Are you sure you want to unlink your WhatsApp account?')) return;
     setIsLoading(true);
     try {
-      const res = await fetch(`${activeBackendUrl}/api/whatsapp/logout`, { method: 'POST' });
+      const res = await authenticatedFetch(`${activeBackendUrl}/api/whatsapp/logout`, { method: 'POST' });
       if (res.ok) {
         setStatus('connecting');
         setConnectedUser(null);

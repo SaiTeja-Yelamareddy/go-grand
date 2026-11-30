@@ -39,7 +39,7 @@ export const StaffLogin: React.FC = () => {
       const res = await authenticateStaff(usernameOrPhone, password);
       if (res.success && res.staff) {
         resetRateLimit('staff_login');
-        setCurrentStaff(res.staff);
+        setCurrentStaff(res.staff, { supabaseAuthLinked: true });
         navigate('/staff');
       } else {
         const afterFail = recordFailedAttempt('staff_login', 5, 60);

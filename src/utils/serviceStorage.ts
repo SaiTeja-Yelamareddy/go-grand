@@ -40,40 +40,52 @@ export function saveServiceSections(sections: ServiceSection[]): void {
   }
 }
 
+let pendingServiceSectionsSync: Promise<ServiceSection[]> | null = null;
+
 /**
- * Loads service sections directly from Supabase (Single Source of Truth).
+ * Loads service sections directly from Supabase (Single Source of Truth, deduplicated while in flight).
  * If Supabase has 0 sections, returns [] (NO hardcoded defaults).
  */
 export async function syncServiceSectionsFromSupabase(): Promise<ServiceSection[]> {
-  if (isSupabaseConfigured() && supabase) {
-    try {
-      const { data, error } = await supabase
-        .from('service_sections')
-        .select('*')
-        .order('created_at', { ascending: true });
+  if (pendingServiceSectionsSync) return pendingServiceSectionsSync;
 
-      if (error) {
-        console.error('❌ Supabase fetch service_sections error:', error.message);
-        return getServiceSections();
-      }
+  pendingServiceSectionsSync = (async () => {
+    if (isSupabaseConfigured() && supabase) {
+      try {
+        const { data, error } = await supabase
+          .from('service_sections')
+          .select('*')
+          .order('created_at', { ascending: true });
 
-      if (data && Array.isArray(data)) {
-        const sections: ServiceSection[] = data.map((d: any) => ({
-          id: d.id,
-          name: d.name,
-          services: Array.isArray(d.services) ? d.services : [],
-        }));
-        saveServiceSections(sections);
-        return sections;
+        if (error) {
+          console.error('❌ Supabase fetch service_sections error:', error.message);
+          return getServiceSections();
+        }
+
+        if (data && Array.isArray(data)) {
+          const sections: ServiceSection[] = data.map((d: any) => ({
+            id: d.id,
+            name: d.name,
+            services: Array.isArray(d.services) ? d.services : [],
+          }));
+          saveServiceSections(sections);
+          return sections;
+        }
+
+        saveServiceSections([]);
+        return [];
+      } catch (err) {
+        console.error('❌ Supabase fetch service_sections exception:', err);
       }
-      
-      saveServiceSections([]);
-      return [];
-    } catch (err) {
-      console.error('❌ Supabase fetch service_sections exception:', err);
     }
+    return getServiceSections();
+  })();
+
+  try {
+    return await pendingServiceSectionsSync;
+  } finally {
+    pendingServiceSectionsSync = null;
   }
-  return getServiceSections();
 }
 
 /**

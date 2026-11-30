@@ -1,8 +1,9 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Eye, EyeOff, ArrowLeft, AlertCircle, UserCheck } from 'lucide-react';
 import { authenticateStaff } from '../utils/staffStorage';
 import { setCurrentStaff } from '../config/authConfig';
+import { prewarmRenderServer } from '../config/apiConfig';
 import { checkRateLimit, recordFailedAttempt, resetRateLimit } from '../utils/rateLimiter';
 import { ThemeToggle } from '../components/ThemeToggle';
 
@@ -15,6 +16,10 @@ export const StaffLogin: React.FC = () => {
   const [errorMsg, setErrorMsg] = useState('');
   const [loading, setLoading] = useState(false);
   const submittingRef = useRef(false);
+
+  useEffect(() => {
+    prewarmRenderServer();
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

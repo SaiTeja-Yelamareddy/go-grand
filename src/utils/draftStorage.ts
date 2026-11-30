@@ -104,29 +104,41 @@ export function getJobRecordById(id: string): JobRecord | undefined {
   return getAllJobRecords().find((j) => j.id === id);
 }
 
-// Asynchronously fetch all jobs from Supabase and sync local store
+let pendingJobsSync: Promise<JobRecord[]> | null = null;
+
+// Asynchronously fetch all jobs from Supabase and sync local store (deduplicated while in flight)
 export async function syncJobsFromSupabase(): Promise<JobRecord[]> {
+  if (pendingJobsSync) return pendingJobsSync;
+
+  pendingJobsSync = (async () => {
+    try {
+      const { data, error } = await supabase
+        .from('jobs')
+        .select('*')
+        .order('created_at', { ascending: false });
+
+      if (error) {
+        console.error('❌ Supabase fetch jobs error:', error.message);
+        return getAllJobRecords();
+      }
+
+      if (data) {
+        const mapped: JobRecord[] = data.map(mapRowToJobRecord);
+        localStorage.setItem(JOBS_STORAGE_KEY, JSON.stringify(mapped));
+        localStorage.setItem(DRAFTS_STORAGE_KEY, JSON.stringify(mapped));
+        return mapped;
+      }
+    } catch (err) {
+      console.error('❌ Supabase sync jobs exception:', err);
+    }
+    return getAllJobRecords();
+  })();
+
   try {
-    const { data, error } = await supabase
-      .from('jobs')
-      .select('*')
-      .order('created_at', { ascending: false });
-
-    if (error) {
-      console.error('❌ Supabase fetch jobs error:', error.message);
-      return getAllJobRecords();
-    }
-
-    if (data) {
-      const mapped: JobRecord[] = data.map(mapRowToJobRecord);
-      localStorage.setItem(JOBS_STORAGE_KEY, JSON.stringify(mapped));
-      localStorage.setItem(DRAFTS_STORAGE_KEY, JSON.stringify(mapped));
-      return mapped;
-    }
-  } catch (err) {
-    console.error('❌ Supabase sync jobs exception:', err);
+    return await pendingJobsSync;
+  } finally {
+    pendingJobsSync = null;
   }
-  return getAllJobRecords();
 }
 
 export async function saveJobRecord(

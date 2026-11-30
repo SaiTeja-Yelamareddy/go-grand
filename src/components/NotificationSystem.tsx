@@ -1,8 +1,8 @@
-import React, { createContext, useCallback, useContext, useMemo, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, AlertTriangle, CheckCircle2, Info, LoaderCircle, ServerOff, WifiOff, X } from 'lucide-react';
 
 // ---------------------------------------------------------------------------
-// SwipeToDismiss — wraps a single notification card
+// SwipeToDismiss — wraps a single notification card (swipe up / left / right)
 // ---------------------------------------------------------------------------
 interface SwipeToDismissProps {
   id: string;
@@ -11,75 +11,99 @@ interface SwipeToDismissProps {
   children: React.ReactNode;
 }
 
-const SWIPE_THRESHOLD_PX = 72;
-const SWIPE_VELOCITY_THRESHOLD = 0.3; // px/ms
+const SWIPE_HORIZONTAL_THRESHOLD_PX = 72;
+const SWIPE_HORIZONTAL_VELOCITY = 0.3; // px/ms
+const SWIPE_UP_THRESHOLD_PX = 48;
+const SWIPE_UP_VELOCITY = 0.25; // px/ms
+const GESTURE_LOCK_PX = 8;
 
 const SwipeToDismiss: React.FC<SwipeToDismissProps> = ({ id, dismissible, onDismiss, children }) => {
-  const containerRef = useRef<HTMLDivElement>(null);
   const startXRef = useRef<number | null>(null);
   const startYRef = useRef<number | null>(null);
   const startTimeRef = useRef<number>(0);
-  const [translateX, setTranslateX] = useState(0);
+  const exitedRef = useRef<boolean>(false);
+  const exitTimerRef = useRef<number | null>(null);
+  const [dragOffset, setDragOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [isDragging, setIsDragging] = useState(false);
-  // tracks whether we have determined gesture direction (horizontal vs vertical)
-  const gestureLockedRef = useRef<'horizontal' | 'vertical' | null>(null);
-  // exiting state drives the CSS animation before removal
+  const gestureLockedRef = useRef<'horizontal' | 'up' | 'vertical-scroll' | null>(null);
   const [exiting, setExiting] = useState<'left' | 'right' | 'up' | null>(null);
 
   const prefersReducedMotion =
     typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
     window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  useEffect(() => {
+    return () => {
+      if (exitTimerRef.current !== null) {
+        window.clearTimeout(exitTimerRef.current);
+      }
+    };
+  }, []);
 
   const triggerExit = useCallback(
     (direction: 'left' | 'right' | 'up') => {
+      if (exitedRef.current) return;
+      exitedRef.current = true;
       if (prefersReducedMotion) {
         onDismiss(id);
         return;
       }
       setExiting(direction);
-      // Let the CSS transition complete (~250ms) then call onDismiss
-      const t = window.setTimeout(() => onDismiss(id), 260);
-      return () => window.clearTimeout(t);
+      exitTimerRef.current = window.setTimeout(() => {
+        exitTimerRef.current = null;
+        onDismiss(id);
+      }, 240);
     },
     [id, onDismiss, prefersReducedMotion]
   );
 
   const handlePointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
-      // Only handle primary button / touch; skip clicks on interactive children
-      if (!dismissible) return;
-      const target = e.target as HTMLElement;
-      if (target.closest('button') || target.closest('a')) return;
+      if (!dismissible || exitedRef.current) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('button, a, input, select, textarea')) return;
 
       startXRef.current = e.clientX;
       startYRef.current = e.clientY;
       startTimeRef.current = Date.now();
       gestureLockedRef.current = null;
       setIsDragging(true);
-      (e.currentTarget as HTMLDivElement).setPointerCapture(e.pointerId);
+      try {
+        (e.currentTarget as HTMLDivElement).setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore if pointer capture is unsupported
+      }
     },
     [dismissible]
   );
 
   const handlePointerMove = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
-      if (!isDragging || startXRef.current === null || startYRef.current === null) return;
+      if (!isDragging || exitedRef.current || startXRef.current === null || startYRef.current === null) return;
 
       const dx = e.clientX - startXRef.current;
       const dy = e.clientY - startYRef.current;
 
-      // Lock gesture direction after 8 px of movement to avoid interfering with scroll
-      if (gestureLockedRef.current === null && (Math.abs(dx) > 8 || Math.abs(dy) > 8)) {
-        gestureLockedRef.current = Math.abs(dx) >= Math.abs(dy) ? 'horizontal' : 'vertical';
+      if (gestureLockedRef.current === null && (Math.abs(dx) > GESTURE_LOCK_PX || Math.abs(dy) > GESTURE_LOCK_PX)) {
+        if (Math.abs(dx) >= Math.abs(dy)) {
+          gestureLockedRef.current = 'horizontal';
+        } else if (dy < 0) {
+          gestureLockedRef.current = 'up';
+        } else {
+          // Downward touch drag allows normal page scrolling without accidental dismissal
+          gestureLockedRef.current = 'vertical-scroll';
+        }
       }
 
-      if (gestureLockedRef.current !== 'horizontal') return;
-
-      // Apply resistance when dragging to opposite side from start
-      const clamped = dx;
-      setTranslateX(clamped);
-      // Prevent page scroll while swiping horizontally
-      e.preventDefault();
+      if (gestureLockedRef.current === 'horizontal') {
+        setDragOffset({ x: dx, y: 0 });
+        e.preventDefault();
+      } else if (gestureLockedRef.current === 'up') {
+        // Only follow upward motion cleanly
+        setDragOffset({ x: 0, y: Math.min(0, dy) });
+        e.preventDefault();
+      }
     },
     [isDragging]
   );
@@ -89,61 +113,77 @@ const SwipeToDismiss: React.FC<SwipeToDismissProps> = ({ id, dismissible, onDism
       if (!isDragging) return;
       setIsDragging(false);
 
-      if (startXRef.current === null) return;
-      const dx = e.clientX - startXRef.current;
-      const dt = Date.now() - startTimeRef.current;
-      const velocity = Math.abs(dx) / (dt || 1);
-
-      startXRef.current = null;
-      startYRef.current = null;
-
-      if (gestureLockedRef.current !== 'horizontal') {
-        setTranslateX(0);
+      if (startXRef.current === null || startYRef.current === null) {
+        setDragOffset({ x: 0, y: 0 });
         return;
       }
 
-      const shouldDismiss =
-        Math.abs(dx) >= SWIPE_THRESHOLD_PX || velocity >= SWIPE_VELOCITY_THRESHOLD;
+      const dx = e.clientX - startXRef.current;
+      const dy = e.clientY - startYRef.current;
+      const dt = Math.max(1, Date.now() - startTimeRef.current);
+      const locked = gestureLockedRef.current;
 
-      if (shouldDismiss && dismissible) {
-        triggerExit(dx < 0 ? 'left' : 'right');
-      } else {
-        // Snap back
-        setTranslateX(0);
+      startXRef.current = null;
+      startYRef.current = null;
+      gestureLockedRef.current = null;
+
+      if (locked === 'horizontal' && dismissible) {
+        const vx = Math.abs(dx) / dt;
+        if (Math.abs(dx) >= SWIPE_HORIZONTAL_THRESHOLD_PX || vx >= SWIPE_HORIZONTAL_VELOCITY) {
+          triggerExit(dx < 0 ? 'left' : 'right');
+          return;
+        }
+      } else if (locked === 'up' && dismissible) {
+        const vy = Math.abs(dy) / dt;
+        if (dy <= -SWIPE_UP_THRESHOLD_PX || (dy < -16 && vy >= SWIPE_UP_VELOCITY)) {
+          triggerExit('up');
+          return;
+        }
       }
+
+      setDragOffset({ x: 0, y: 0 });
     },
     [isDragging, dismissible, triggerExit]
   );
 
   const handlePointerCancel = useCallback(() => {
     setIsDragging(false);
-    setTranslateX(0);
+    setDragOffset({ x: 0, y: 0 });
     startXRef.current = null;
     startYRef.current = null;
     gestureLockedRef.current = null;
   }, []);
 
-  // Build exit animation style
   let exitStyle: React.CSSProperties = {};
   if (exiting === 'left') {
-    exitStyle = { transform: 'translateX(-110%)', opacity: 0, transition: 'transform 250ms ease, opacity 220ms ease' };
+    exitStyle = { transform: 'translateX(-110%)', opacity: 0, transition: 'transform 240ms ease, opacity 200ms ease' };
   } else if (exiting === 'right') {
-    exitStyle = { transform: 'translateX(110%)', opacity: 0, transition: 'transform 250ms ease, opacity 220ms ease' };
+    exitStyle = { transform: 'translateX(110%)', opacity: 0, transition: 'transform 240ms ease, opacity 200ms ease' };
   } else if (exiting === 'up') {
-    exitStyle = { transform: 'translateY(-40px)', opacity: 0, maxHeight: 0, margin: 0, padding: 0, transition: 'transform 220ms ease, opacity 200ms ease, max-height 240ms ease' };
+    exitStyle = { transform: 'translateY(-110%)', opacity: 0, transition: 'transform 220ms ease, opacity 180ms ease' };
   }
 
-  // During live drag — no transition so it feels direct
-  const dragStyle: React.CSSProperties =
-    isDragging && gestureLockedRef.current === 'horizontal'
-      ? { transform: `translateX(${translateX}px)`, opacity: Math.max(0.4, 1 - Math.abs(translateX) / 200), transition: 'none', cursor: 'grabbing', userSelect: 'none', touchAction: 'none' }
-      : { transform: 'translateX(0)', transition: 'transform 180ms ease, opacity 180ms ease', touchAction: 'pan-y' };
+  const activeSwipe = isDragging && (gestureLockedRef.current === 'horizontal' || gestureLockedRef.current === 'up');
+  const dragDistance = gestureLockedRef.current === 'up' ? Math.abs(dragOffset.y) : Math.abs(dragOffset.x);
+  const dragStyle: React.CSSProperties = activeSwipe
+    ? {
+        transform: `translate3d(${dragOffset.x}px, ${dragOffset.y}px, 0)`,
+        opacity: Math.max(0.35, 1 - dragDistance / 180),
+        transition: 'none',
+        cursor: 'grabbing',
+        userSelect: 'none',
+        touchAction: 'none',
+      }
+    : {
+        transform: 'translate3d(0, 0, 0)',
+        transition: prefersReducedMotion ? 'none' : 'transform 180ms ease, opacity 180ms ease',
+        touchAction: 'pan-y',
+      };
 
   const combinedStyle: React.CSSProperties = exiting ? exitStyle : dragStyle;
 
   return (
     <div
-      ref={containerRef}
       style={combinedStyle}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
@@ -299,13 +339,28 @@ const isTerminalState = (type?: NotificationType) =>
   type === 'whatsapp-unconfirmed' ||
   type === 'whatsapp-server-error';
 
+const MAX_DISMISSED_IDS = 200;
+
 export const NotificationProvider: React.FC<React.PropsWithChildren> = ({ children }) => {
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const timersRef = useRef<Map<string, number>>(new Map());
   const dismissedIdsRef = useRef<Set<string>>(new Set());
 
+  useEffect(() => {
+    return () => {
+      for (const timer of timersRef.current.values()) {
+        window.clearTimeout(timer);
+      }
+      timersRef.current.clear();
+    };
+  }, []);
+
   const dismiss = useCallback((id: string) => {
     dismissedIdsRef.current.add(id);
+    if (dismissedIdsRef.current.size > MAX_DISMISSED_IDS) {
+      const oldest = dismissedIdsRef.current.values().next().value;
+      if (oldest !== undefined) dismissedIdsRef.current.delete(oldest);
+    }
     const existingTimer = timersRef.current.get(id);
     if (existingTimer) {
       window.clearTimeout(existingTimer);
@@ -382,6 +437,9 @@ export const NotificationProvider: React.FC<React.PropsWithChildren> = ({ childr
   const notify = useCallback(
     (options: NotificationOptions): string => {
       const id = options.id || `notif_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+      if (options.id && dismissedIdsRef.current.has(id)) {
+        return id;
+      }
 
       setNotifications((current) => {
         const existingIdx = current.findIndex((n) => n.id === id);
@@ -465,7 +523,7 @@ export const NotificationProvider: React.FC<React.PropsWithChildren> = ({ childr
             title: customOverrides?.title || 'Sending WhatsApp Message',
             message: customMessage || 'Sending your message. Please wait...',
             duration: customOverrides?.duration !== undefined ? customOverrides.duration : 0,
-            dismissible: false,
+            dismissible: true,
             actionLabel: customOverrides?.actionLabel,
             onAction: customOverrides?.onAction,
           });
@@ -558,7 +616,7 @@ export const NotificationProvider: React.FC<React.PropsWithChildren> = ({ childr
             <SwipeToDismiss
               key={notification.id}
               id={notification.id}
-              dismissible={notification.dismissible ?? false}
+              dismissible={notification.dismissible ?? true}
               onDismiss={dismiss}
             >
               <div

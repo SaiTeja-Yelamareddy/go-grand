@@ -55,6 +55,7 @@ export function createSessionManager(deps: SessionManagerDeps) {
 
   let inFlightRefreshPromise: Promise<string | null> | null = null;
   let inFlightSignOutPromise: Promise<void> | null = null;
+  let inFlightSetSessionPromise: Promise<void> | null = null;
 
   function setReauthNotice(message = DEFAULT_REAUTH_MESSAGE): void {
     try {
@@ -98,6 +99,18 @@ export function createSessionManager(deps: SessionManagerDeps) {
     if (reasonMessage) {
       setReauthNotice(reasonMessage);
     }
+  }
+
+  function trackPendingSessionSet(promise: Promise<unknown>): void {
+    const tracked = Promise.resolve(promise)
+      .then(() => {})
+      .catch(() => {})
+      .finally(() => {
+        if (inFlightSetSessionPromise === tracked) {
+          inFlightSetSessionPromise = null;
+        }
+      });
+    inFlightSetSessionPromise = tracked;
   }
 
   async function waitForPendingSignOut(): Promise<void> {
@@ -158,6 +171,9 @@ export function createSessionManager(deps: SessionManagerDeps) {
   async function getSupabaseAccessToken(forceRefresh = false): Promise<string | null> {
     if (!isConfigured() || !auth) return null;
     await waitForPendingSignOut();
+    if (inFlightSetSessionPromise) {
+      await inFlightSetSessionPromise.catch(() => {});
+    }
 
     try {
       if (forceRefresh) {
@@ -296,6 +312,7 @@ export function createSessionManager(deps: SessionManagerDeps) {
     authenticatedFetch,
     signOutAll,
     waitForPendingSignOut,
+    trackPendingSessionSet,
     clearLocalSessions,
     setReauthNotice,
     consumeReauthNotice,

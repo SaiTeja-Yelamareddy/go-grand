@@ -1,7 +1,12 @@
 import bcrypt from 'bcryptjs';
 import { supabase, isSupabaseConfigured } from '../config/supabaseClient';
 import { getWhatsAppBackendUrl } from '../config/apiConfig';
-import { isOwnerAuthenticated, waitForPendingSignOut } from '../config/authConfig';
+import {
+  isOwnerAuthenticated,
+  logoutAll,
+  trackPendingSessionSet,
+  waitForPendingSignOut,
+} from '../config/authConfig';
 
 export interface StaffProfile {
   id: string;
@@ -377,9 +382,34 @@ export async function deleteStaffProfile(id: string): Promise<boolean> {
   return true;
 }
 
+async function requestBackendStaffLogin(
+  rawInput: string,
+  plainPassword: string
+): Promise<{ ok: boolean; status: number; data: any }> {
+  const backendUrl = getWhatsAppBackendUrl();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 35000);
+  try {
+    const res = await fetch(`${backendUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
+      body: JSON.stringify({
+        mode: 'staff',
+        identifier: rawInput,
+        password: plainPassword,
+      }),
+    });
+    const data = await res.json().catch(() => null);
+    return { ok: res.ok, status: res.status, data };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
- * Authenticate staff member via backend /api/auth/login to obtain a real Supabase Auth JWT.
- * Uses generic non-enumerating error messages to protect user privacy.
+ * Authenticate staff member via cached bcrypt fast-path + background /api/auth/login JWT,
+ * falling back synchronously to /api/auth/login on new devices or cache misses.
  */
 export async function authenticateStaff(
   phoneOrUsername: string,
@@ -392,33 +422,6 @@ export async function authenticateStaff(
     return { success: false, error: GENERIC_ERROR };
   }
 
-  const backendUrl = getWhatsAppBackendUrl();
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 35000);
-  let res: Response;
-  try {
-    res = await fetch(`${backendUrl}/api/auth/login`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: controller.signal,
-      body: JSON.stringify({
-        mode: 'staff',
-        identifier: rawInput,
-        password: plainPassword,
-      }),
-    });
-  } finally {
-    clearTimeout(timer);
-  }
-
-  const data = await res.json().catch(() => null);
-  if (!res.ok || !data?.success || !data?.session?.access_token || !data?.session?.refresh_token || !data?.staff) {
-    return {
-      success: false,
-      error: data?.error || GENERIC_ERROR,
-    };
-  }
-
   if (!isSupabaseConfigured() || !supabase) {
     return {
       success: false,
@@ -426,18 +429,66 @@ export async function authenticateStaff(
     };
   }
 
-  await waitForPendingSignOut();
-
-  const { error: sessionErr } = await supabase.auth.setSession({
-    access_token: data.session.access_token,
-    refresh_token: data.session.refresh_token,
+  // Fast path: check locally cached staff profile hash (~80ms) while acquiring real Supabase JWT in background
+  const trimmedInput = rawInput.toLowerCase();
+  const cleanDigits = rawInput.replace(/\D/g, '');
+  const cachedStaff = getLocalStaffProfiles().find((s) => {
+    const sPhone = s.phone_number.toLowerCase().trim();
+    const sDigits = sPhone.replace(/\D/g, '');
+    const sName = s.staff_name.toLowerCase().trim();
+    return (
+      sPhone === trimmedInput ||
+      sName === trimmedInput ||
+      (cleanDigits && sDigits && sDigits === cleanDigits) ||
+      (cleanDigits.length === 10 && sDigits.endsWith(cleanDigits))
+    );
   });
-  if (sessionErr) {
+
+  if (cachedStaff && cachedStaff.active && cachedStaff.password_hash) {
+    const { valid } = await verifyPassword(plainPassword, cachedStaff.password_hash);
+    if (valid) {
+      const bgJwtTask = (async () => {
+        await waitForPendingSignOut();
+        const { ok, status, data } = await requestBackendStaffLogin(rawInput, plainPassword);
+        if (status === 401 || status === 403 || !ok) {
+          await logoutAll();
+          return;
+        }
+        if (data?.success && data?.session?.access_token && data?.session?.refresh_token) {
+          await supabase.auth.setSession({
+            access_token: data.session.access_token,
+            refresh_token: data.session.refresh_token,
+          });
+        }
+      })().catch((err) => {
+        console.warn('Background staff JWT acquisition warning:', err?.message || err);
+      });
+      trackPendingSessionSet(bgJwtTask);
+      return { success: true, staff: cachedStaff };
+    }
+  }
+
+  const { ok, data } = await requestBackendStaffLogin(rawInput, plainPassword);
+  if (!ok || !data?.success || !data?.session?.access_token || !data?.session?.refresh_token || !data?.staff) {
     return {
       success: false,
-      error: 'Failed to establish authenticated session.',
+      error: data?.error || GENERIC_ERROR,
     };
   }
+
+  await waitForPendingSignOut();
+
+  const setSessionPromise = supabase.auth
+    .setSession({
+      access_token: data.session.access_token,
+      refresh_token: data.session.refresh_token,
+    })
+    .then(({ error: sessionErr }) => {
+      if (sessionErr) {
+        console.warn('Background Supabase setSession warning:', sessionErr.message);
+      }
+    });
+  trackPendingSessionSet(setSessionPromise);
 
   const staff: StaffProfile = {
     id: String(data.staff.id || ''),

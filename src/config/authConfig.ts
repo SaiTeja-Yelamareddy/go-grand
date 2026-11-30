@@ -37,6 +37,7 @@ export const {
   consumeReauthNotice,
   reconcileActiveSession,
   waitForPendingSignOut,
+  trackPendingSessionSet,
 } = sessionManager;
 
 // Session Lifetimes (in milliseconds)
@@ -278,16 +279,15 @@ export function isOwnerAuthenticated(): boolean {
   }
 }
 
-export async function loginOwner(loginId: string, pass: string): Promise<boolean> {
-  const cleanId = loginId.trim();
-  if (!cleanId || !pass) return false;
-
+async function requestBackendOwnerLogin(
+  cleanId: string,
+  pass: string
+): Promise<{ status: number; data: any }> {
   const backendUrl = getWhatsAppBackendUrl();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 35000);
-  let res: Response;
   try {
-    res = await fetch(`${backendUrl}/api/auth/login`, {
+    const res = await fetch(`${backendUrl}/api/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       signal: controller.signal,
@@ -297,34 +297,91 @@ export async function loginOwner(loginId: string, pass: string): Promise<boolean
         password: pass,
       }),
     });
+    const data = await res.json().catch(() => null);
+    return { status: res.status, data };
   } catch {
-    throw new Error(`Unable to reach authentication server at ${backendUrl}. Please verify backend status and CORS configuration.`);
+    throw new Error(
+      `Unable to reach authentication server at ${backendUrl}. Please verify backend status and CORS configuration.`
+    );
   } finally {
     clearTimeout(timer);
   }
+}
 
-  if (res.status === 401 || res.status === 403) {
-    return false;
-  }
-
-  const data = await res.json().catch(() => null);
-  if (!res.ok || !data?.success || !data?.session?.access_token || !data?.session?.refresh_token) {
-    throw new Error(data?.error || 'Authentication service unavailable.');
-  }
+export async function loginOwner(loginId: string, pass: string): Promise<boolean> {
+  const cleanId = loginId.trim();
+  if (!cleanId || !pass) return false;
 
   if (!isSupabaseConfigured() || !supabase) {
     throw new Error('Supabase Auth client is not configured.');
   }
 
+  // Fast path: verify cached/configured owner bcrypt hash locally (~80ms) while
+  // acquiring and persisting the real Supabase Auth JWT in the background.
+  const currentCreds = getStoredOwnerCredentials();
+  if (cleanId === currentCreds.loginId) {
+    let localMatch = false;
+    try {
+      localMatch = await bcrypt.compare(pass, currentCreds.passwordHash);
+    } catch {
+      localMatch = false;
+    }
+
+    if (localMatch) {
+      const now = Date.now();
+      const session: OwnerSession = {
+        token: generateSecureToken(),
+        loginId: cleanId,
+        createdAt: now,
+        expiresAt: now + OWNER_SESSION_TTL_MS,
+        supabaseAuthLinked: true,
+      };
+      sessionStorage.setItem(OWNER_AUTH_KEY, JSON.stringify(session));
+
+      const bgJwtTask = (async () => {
+        await sessionManager.waitForPendingSignOut();
+        const { status, data } = await requestBackendOwnerLogin(cleanId, pass);
+        if (status === 401 || status === 403) {
+          await sessionManager.signOutAll(DEFAULT_REAUTH_MESSAGE);
+          return;
+        }
+        if (data?.success && data?.session?.access_token && data?.session?.refresh_token) {
+          await supabase.auth.setSession({
+            access_token: data.session.access_token,
+            refresh_token: data.session.refresh_token,
+          });
+        }
+      })().catch((err) => {
+        console.warn('Background owner JWT acquisition warning:', err?.message || err);
+      });
+      sessionManager.trackPendingSessionSet(bgJwtTask);
+      return true;
+    }
+  }
+
+  // Fallback path (new device, updated remote password, or invalid credentials)
+  const { status, data } = await requestBackendOwnerLogin(cleanId, pass);
+  if (status === 401 || status === 403) {
+    return false;
+  }
+
+  if (status < 200 || status >= 300 || !data?.success || !data?.session?.access_token || !data?.session?.refresh_token) {
+    throw new Error(data?.error || 'Authentication service unavailable.');
+  }
+
   await sessionManager.waitForPendingSignOut();
 
-  const { error: sessionErr } = await supabase.auth.setSession({
-    access_token: data.session.access_token,
-    refresh_token: data.session.refresh_token,
-  });
-  if (sessionErr) {
-    throw new Error(`Failed to persist authenticated session: ${sessionErr.message}`);
-  }
+  const setSessionPromise = supabase.auth
+    .setSession({
+      access_token: data.session.access_token,
+      refresh_token: data.session.refresh_token,
+    })
+    .then(({ error: sessionErr }) => {
+      if (sessionErr) {
+        console.warn('Background Supabase setSession warning:', sessionErr.message);
+      }
+    });
+  sessionManager.trackPendingSessionSet(setSessionPromise);
 
   const now = Date.now();
   const session: OwnerSession = {

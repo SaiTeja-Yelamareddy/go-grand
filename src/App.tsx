@@ -20,7 +20,6 @@ import { syncMessageTemplatesFromSupabase } from './utils/templateStorage';
 import {
   isOwnerAuthenticated,
   isStaffAuthenticated,
-  syncOwnerCredentialsFromSupabase,
 } from './config/authConfig';
 import { NotificationProvider } from './components/NotificationSystem';
 import { WhatsAppHealthCheck } from './components/WhatsAppHealthCheck';
@@ -54,9 +53,6 @@ export function App() {
 
   useEffect(() => {
     initTheme();
-
-    // Sync only lightweight owner credentials in background on startup
-    syncOwnerCredentialsFromSupabase().catch(() => {});
 
     const handleBeforeInstallPrompt = (e: Event) => {
       e.preventDefault();

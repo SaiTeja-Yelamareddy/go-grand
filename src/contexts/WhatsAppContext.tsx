@@ -137,7 +137,7 @@ export const WhatsAppProvider: React.FC<React.PropsWithChildren> = ({ children }
           title: 'Connecting to WhatsApp',
           message: 'Waking up the WhatsApp service… This may take a few seconds.',
           duration: 0,
-          dismissible: false
+          dismissible: true
         });
         notificationIdRef.current = id;
       }

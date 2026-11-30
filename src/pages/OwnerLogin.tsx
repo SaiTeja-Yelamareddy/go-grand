@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Eye, EyeOff, ArrowLeft, AlertCircle } from 'lucide-react';
 import { loginOwner, consumeReauthNotice } from '../config/authConfig';
+import { prewarmRenderServer } from '../config/apiConfig';
 import { checkRateLimit, recordFailedAttempt, resetRateLimit } from '../utils/rateLimiter';
 import { ThemeToggle } from '../components/ThemeToggle';
 
@@ -16,6 +17,7 @@ export const OwnerLogin: React.FC = () => {
   const submittingRef = useRef(false);
 
   useEffect(() => {
+    prewarmRenderServer();
     const notice = consumeReauthNotice();
     if (notice) {
       setErrorMsg(notice);

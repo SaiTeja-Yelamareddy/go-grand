@@ -104,8 +104,12 @@ export function getWhatsAppBackendUrl(): string {
   }
 
   // Determine final URL based on resolution priority:
+  const isDevServer = Boolean(import.meta.env?.DEV) && !isProduction;
   let finalUrl = PRODUCTION_WHATSAPP_BACKEND_URL;
-  if (storedUrl) {
+  if (isDevServer && !storedUrl) {
+    // Route local Vite dev server requests through relative /api and /health proxy paths
+    finalUrl = '';
+  } else if (storedUrl) {
     finalUrl = storedUrl;
   } else if (envUrl && envUrl.startsWith('http')) {
     finalUrl = envUrl;
@@ -116,10 +120,27 @@ export function getWhatsAppBackendUrl(): string {
   }
 
   // Debug logging
-  console.log(`[WHATSAPP CONFIG] Backend URL: ${finalUrl}`);
+  console.log(`[WHATSAPP CONFIG] Backend URL: ${finalUrl || '(vite-dev-proxy)'}`);
   console.log(`[WHATSAPP CONFIG] Environment URL: ${envUrl || '(none)'}`);
   console.log(`[WHATSAPP CONFIG] Stored URL: ${storedUrl || '(none)'}`);
   console.log(`[WHATSAPP CONFIG] Final URL: ${finalUrl}`);
 
   return finalUrl;
+}
+
+let lastPrewarmAt = 0;
+const PREWARM_COOLDOWN_MS = 30_000;
+
+/**
+ * Fires a lightweight, unauthenticated GET /health ping when a login screen mounts
+ * so Render starts waking up while the user enters credentials.
+ */
+export function prewarmRenderServer(): void {
+  if (typeof fetch === 'undefined') return;
+  const now = Date.now();
+  if (now - lastPrewarmAt < PREWARM_COOLDOWN_MS) return;
+  lastPrewarmAt = now;
+
+  const baseUrl = getWhatsAppBackendUrl();
+  fetch(`${baseUrl}/health`, { method: 'GET' }).catch(() => {});
 }

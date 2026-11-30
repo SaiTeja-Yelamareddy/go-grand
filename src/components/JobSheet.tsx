@@ -18,6 +18,7 @@ import { NavigationDrawer } from './NavigationDrawer';
 import { Header } from './Header';
 import { saveJobRecord, updateJobRecord, getJobRecordById, lookupVehicleHistory, normalizeVehicleNumber, type JobRecord } from '../utils/draftStorage';
 import { INDIAN_VEHICLE_BRANDS } from '../data/indianVehicles';
+import { getCustomVehicles, syncCustomVehiclesFromSupabase, type CustomVehicle } from '../utils/vehicleStorage';
 import { WhatsAppSettingsModal } from './WhatsAppSettingsModal';
 import { useNotifications } from './NotificationSystem';
 import { sendWhatsAppBillViaBackend, sendVehicleReadyWhatsAppViaBackend, sendVehicleReceivedWhatsAppViaBackend, classifyWhatsAppError, parsePriceNumber, generateBillNo } from '../utils/invoiceUtils';
@@ -100,29 +101,56 @@ export const JobSheet: React.FC<JobSheetProps> = ({
   const [isSending, setIsSending] = useState(false);
   const isSendingRef = useRef(false);
   const isDescriptionManualRef = useRef(false);
+  const vehicleNumberInputRef = useRef<HTMLInputElement>(null);
+  const customerNameInputRef = useRef<HTMLInputElement>(null);
+  const phoneNumberInputRef = useRef<HTMLInputElement>(null);
+  const vehicleNameInputRef = useRef<HTMLInputElement>(null);
+  const locationInputRef = useRef<HTMLInputElement>(null);
+  const servicePickerBtnRef = useRef<HTMLButtonElement>(null);
+  const descriptionInputRef = useRef<HTMLTextAreaElement>(null);
+  const priceInputRef = useRef<HTMLInputElement>(null);
+
+  const focusNextOnEnter = (
+    e: React.KeyboardEvent,
+    nextRef: React.RefObject<HTMLElement | null>,
+    beforeFocus?: () => void
+  ) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      beforeFocus?.();
+      nextRef.current?.focus();
+    }
+  };
 
 
-  // Two-step Vehicle Selection States
-  const [selectedCompany, setSelectedCompany] = useState<string>('');
-  const [selectedModel, setSelectedModel] = useState<string>('');
-  const [vehicleSearchQuery, setVehicleSearchQuery] = useState<string>('');
-  const [isManualEntry, setIsManualEntry] = useState<boolean>(false);
+  const [showVehicleSuggestions, setShowVehicleSuggestions] = useState<boolean>(false);
+  const [customVehicles, setCustomVehicles] = useState<CustomVehicle[]>(() => getCustomVehicles());
+
+  useEffect(() => {
+    syncCustomVehiclesFromSupabase()
+      .then((list) => setCustomVehicles(list))
+      .catch(() => {});
+  }, []);
 
   const allModelOptions = useMemo(() => {
     const options: { company: string; model: string; fullName: string }[] = [];
+    const seen = new Set<string>();
+    const addOption = (company: string, model: string) => {
+      const fullName = `${company} ${model}`;
+      const key = fullName.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      options.push({ company, model, fullName });
+    };
+
     INDIAN_VEHICLE_BRANDS.forEach((brand) => {
       if (brand.models) {
-        brand.models.forEach((mod) => {
-          options.push({
-            company: brand.company,
-            model: mod,
-            fullName: `${brand.company} ${mod}`,
-          });
-        });
+        brand.models.forEach((mod) => addOption(brand.company, mod));
       }
     });
+    customVehicles.forEach((v) => addOption(v.company, v.model));
     return options;
-  }, []);
+  }, [customVehicles]);
 
   useEffect(() => {
     if (isEditing) return;
@@ -158,20 +186,6 @@ export const JobSheet: React.FC<JobSheetProps> = ({
               : (previousJob.description || ''),
           }));
 
-          if (vName && !selectedCompany && !selectedModel) {
-            const match = allModelOptions.find(
-              (opt) => opt.fullName.toLowerCase() === vName.toLowerCase() || opt.model.toLowerCase() === vName.toLowerCase()
-            );
-            if (match) {
-              setSelectedCompany(match.company);
-              setSelectedModel(match.model);
-              setIsManualEntry(false);
-            } else {
-              setSelectedCompany('Other');
-              setIsManualEntry(true);
-            }
-          }
-
           notify({
             type: 'success',
             title: 'Returning customer ✓',
@@ -189,18 +203,18 @@ export const JobSheet: React.FC<JobSheetProps> = ({
     }, 800);
 
     return () => clearTimeout(timer);
-  }, [formData.vehicleNumber, isEditing, lastLookedUp, notify, allModelOptions, selectedCompany, selectedModel]);
+  }, [formData.vehicleNumber, isEditing, lastLookedUp, notify]);
 
   const searchedModels = useMemo(() => {
-    if (!vehicleSearchQuery.trim()) return [];
-    const q = vehicleSearchQuery.toLowerCase().trim();
+    const q = formData.vehicleName.toLowerCase().trim();
+    if (!q) return [];
     return allModelOptions.filter(
       (opt) =>
         opt.company.toLowerCase().includes(q) ||
         opt.model.toLowerCase().includes(q) ||
         opt.fullName.toLowerCase().includes(q)
     );
-  }, [vehicleSearchQuery, allModelOptions]);
+  }, [formData.vehicleName, allModelOptions]);
 
   // Load ONLY the service sections & services created/managed in Add / Update Services from Supabase
   const [sections, setSections] = useState<ServiceSection[]>(() => getServiceSections());
@@ -258,24 +272,9 @@ export const JobSheet: React.FC<JobSheetProps> = ({
           selectedServices: initialServices,
           price: existing.price || '',
         });
-
-        // Try to match existing vehicleName to catalog company & model
-        if (vName) {
-          const match = allModelOptions.find(
-            (opt) => opt.fullName.toLowerCase() === vName.toLowerCase() || opt.model.toLowerCase() === vName.toLowerCase()
-          );
-          if (match) {
-            setSelectedCompany(match.company);
-            setSelectedModel(match.model);
-            setIsManualEntry(false);
-          } else {
-            setSelectedCompany('Other');
-            setIsManualEntry(true);
-          }
-        }
       }
     }
-  }, [activeJobId, allModelOptions]);
+  }, [activeJobId]);
 
   const handleChange = (field: keyof FormState, value: any) => {
     setFormData((prev) => ({ ...prev, [field]: value }));
@@ -431,10 +430,7 @@ export const JobSheet: React.FC<JobSheetProps> = ({
       selectedServices: [],
       price: '',
     });
-    setSelectedCompany('');
-    setSelectedModel('');
-    setVehicleSearchQuery('');
-    setIsManualEntry(false);
+    setShowVehicleSuggestions(false);
     setErrors({});
     setSaveSuccess(false);
     setActiveJobId(null);
@@ -650,10 +646,13 @@ export const JobSheet: React.FC<JobSheetProps> = ({
                   <span className="text-[8px] font-black tracking-tighter">IND</span>
                 </div>
                 <input
+                  ref={vehicleNumberInputRef}
                   type="text"
+                  enterKeyHint="next"
                   value={formData.vehicleNumber}
                   onChange={(e) => handleChange('vehicleNumber', e.target.value.toUpperCase())}
-                  placeholder="MH 02 EQ 8899"
+                  onKeyDown={(e) => focusNextOnEnter(e, customerNameInputRef)}
+                  placeholder=""
                   className="w-full bg-transparent border-none py-2 px-3 text-sm sm:text-base font-mono font-bold tracking-wider uppercase text-slate-950 dark:text-white placeholder:text-slate-400 dark:placeholder:text-neutral-600 focus:ring-0 focus:outline-none"
                   required
                 />
@@ -671,14 +670,17 @@ export const JobSheet: React.FC<JobSheetProps> = ({
                 Customer Name <span className="text-rose-500">*</span>
               </label>
               <div className="relative rounded-xl border border-slate-300 dark:border-neutral-800 bg-white dark:bg-[#121212] shadow-xs focus-within:border-slate-900 dark:focus-within:border-amber-400 focus-within:ring-2 focus-within:ring-amber-400/20 transition-all">
-                <span className="absolute inset-y-0 left-0 flex items-center pl-3.5 pointer-events-none text-slate-400 dark:text-neutral-400">
-                  <User size={15} />
+                <span className="absolute inset-y-0 left-0 flex items-center pl-3.5 pointer-events-none text-slate-700 dark:text-neutral-200">
+                  <User size={16} strokeWidth={2.5} />
                 </span>
                 <input
+                  ref={customerNameInputRef}
                   type="text"
+                  enterKeyHint="next"
                   value={formData.customerName}
                   onChange={(e) => handleChange('customerName', e.target.value)}
-                  placeholder="e.g. Vikramaditya Sharma"
+                  onKeyDown={(e) => focusNextOnEnter(e, phoneNumberInputRef)}
+                  placeholder=""
                   className="w-full rounded-xl border-none pl-10 pr-3.5 py-2.5 text-sm font-semibold text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-neutral-500 focus:ring-0 focus:outline-none bg-transparent"
                   required
                 />
@@ -701,11 +703,14 @@ export const JobSheet: React.FC<JobSheetProps> = ({
                   <span>+91</span>
                 </div>
                 <input
+                  ref={phoneNumberInputRef}
                   type="tel"
+                  enterKeyHint="next"
                   maxLength={10}
                   value={formData.phoneNumber}
                   onChange={(e) => handleChange('phoneNumber', e.target.value)}
-                  placeholder="98765 43210"
+                  onKeyDown={(e) => focusNextOnEnter(e, vehicleNameInputRef)}
+                  placeholder=""
                   className="w-full border-none py-2.5 px-3.5 text-sm font-semibold tracking-wide text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-neutral-500 focus:ring-0 focus:outline-none bg-transparent"
                   required
                 />
@@ -720,151 +725,86 @@ export const JobSheet: React.FC<JobSheetProps> = ({
               )}
             </div>
 
-            {/* Quick Search Filter Bar */}
-            <div className="relative pt-1">
-              <span className="absolute inset-y-0 left-0 flex items-center pl-3.5 pointer-events-none text-slate-400 dark:text-neutral-400 pt-1">
-                <Search size={14} />
-              </span>
-              <input
-                type="text"
-                value={vehicleSearchQuery}
-                onChange={(e) => setVehicleSearchQuery(e.target.value)}
-                placeholder="Quick search model (e.g. Nexon, Thar, Creta)..."
-                className="w-full rounded-xl border border-slate-300 dark:border-neutral-800 bg-slate-50 dark:bg-[#121212] pl-9 pr-7 py-2.5 text-xs font-semibold text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-neutral-500 focus:bg-white dark:focus:bg-[#121212] focus:border-slate-900 dark:focus:border-amber-400 focus:ring-2 focus:ring-amber-400/20 transition-all"
-              />
-              {vehicleSearchQuery && (
-                <button
-                  type="button"
-                  onClick={() => setVehicleSearchQuery('')}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 p-1 cursor-pointer"
-                >
-                  <X size={13} />
-                </button>
-              )}
+            {/* Vehicle Name & Model */}
+            <div className="space-y-1.5 pt-0.5">
+              <label className="block text-xs font-bold text-slate-800 dark:text-neutral-200 uppercase tracking-wide">
+                VEHICLE NAME & MODEL
+              </label>
+              <div className="relative">
+                <span className="absolute inset-y-0 left-0 flex items-center pl-3.5 pointer-events-none text-slate-400 dark:text-neutral-400">
+                  <Search size={14} />
+                </span>
+                <input
+                  ref={vehicleNameInputRef}
+                  type="text"
+                  enterKeyHint="next"
+                  value={formData.vehicleName}
+                  onFocus={() => setShowVehicleSuggestions(true)}
+                  onBlur={() => setTimeout(() => setShowVehicleSuggestions(false), 150)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      setShowVehicleSuggestions(false);
+                      return;
+                    }
+                    focusNextOnEnter(e, locationInputRef, () => setShowVehicleSuggestions(false));
+                  }}
+                  onChange={(e) => {
+                    handleChange('vehicleName', e.target.value);
+                    setShowVehicleSuggestions(true);
+                  }}
+                  placeholder="Search Vehicle (e.g. Nexon, Thar, Creta)..."
+                  className="w-full rounded-xl border border-slate-300 dark:border-neutral-800 bg-slate-50 dark:bg-[#121212] pl-9 pr-7 py-2.5 text-xs font-semibold text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-neutral-500 focus:bg-white dark:focus:bg-[#121212] focus:border-slate-900 dark:focus:border-amber-400 focus:ring-2 focus:ring-amber-400/20 focus:outline-none transition-all"
+                />
+                {formData.vehicleName && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleChange('vehicleName', '');
+                      setShowVehicleSuggestions(false);
+                    }}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 p-1 cursor-pointer"
+                    aria-label="Clear vehicle search"
+                  >
+                    <X size={13} />
+                  </button>
+                )}
 
-              {/* SEARCH RESULTS DROPDOWN */}
-              {vehicleSearchQuery.trim() !== '' && (
-                <div className="absolute left-0 right-0 top-full mt-1 z-40 bg-white dark:bg-[#121212] border border-slate-300 dark:border-neutral-800 rounded-xl shadow-2xl max-h-48 overflow-y-auto p-1.5 space-y-1">
-                  {searchedModels.length > 0 ? (
-                    searchedModels.map((item) => (
+                {showVehicleSuggestions && formData.vehicleName.trim() !== '' && (
+                  <div className="absolute left-0 right-0 top-full mt-1 z-40 bg-white dark:bg-[#121212] border border-slate-300 dark:border-neutral-800 rounded-xl shadow-2xl max-h-48 overflow-y-auto p-1.5 space-y-1">
+                    {searchedModels.length > 0 ? (
+                      searchedModels.map((item) => (
+                        <button
+                          type="button"
+                          key={`${item.company}-${item.model}`}
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            handleChange('vehicleName', `${item.company} ${item.model}`);
+                            setShowVehicleSuggestions(false);
+                          }}
+                          className="w-full px-3 py-2 text-left rounded-lg text-xs font-bold text-slate-900 dark:text-white hover:bg-amber-50 dark:hover:bg-neutral-800 flex items-center justify-between cursor-pointer transition-colors"
+                        >
+                          <span>{item.company} <span className="font-extrabold text-amber-600 dark:text-amber-400">{item.model}</span></span>
+                          <span className="text-[10px] text-slate-500 dark:text-neutral-400 uppercase font-semibold">{item.company}</span>
+                        </button>
+                      ))
+                    ) : (
                       <button
                         type="button"
-                        key={`${item.company}-${item.model}`}
-                        onClick={() => {
-                          setSelectedCompany(item.company);
-                          setSelectedModel(item.model);
-                          setIsManualEntry(false);
-                          handleChange('vehicleName', `${item.company} ${item.model}`);
-                          setVehicleSearchQuery('');
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          handleChange('vehicleName', formData.vehicleName.trim());
+                          setShowVehicleSuggestions(false);
                         }}
                         className="w-full px-3 py-2 text-left rounded-lg text-xs font-bold text-slate-900 dark:text-white hover:bg-amber-50 dark:hover:bg-neutral-800 flex items-center justify-between cursor-pointer transition-colors"
                       >
-                        <span>{item.company} <span className="font-extrabold text-amber-600 dark:text-amber-400">{item.model}</span></span>
-                        <span className="text-[10px] text-slate-500 dark:text-neutral-400 uppercase font-semibold">{item.company}</span>
+                        <span>Use &ldquo;{formData.vehicleName.trim()}&rdquo;</span>
+                        <span className="text-[10px] text-slate-500 dark:text-neutral-400 uppercase font-semibold">Custom</span>
                       </button>
-                    ))
-                  ) : (
-                    <div className="py-2.5 text-center text-xs text-slate-500 dark:text-neutral-400">
-                      No matching models found
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-
-            {/* Cascading Selectors: Company & Model in Grid */}
-            <div className="grid grid-cols-2 gap-3 pt-0.5">
-              {/* Company Selection */}
-              <div className="space-y-1">
-                <label className="block text-[11px] font-bold text-slate-700 dark:text-neutral-300 uppercase tracking-tight">
-                  Company <span className="text-rose-500">*</span>
-                </label>
-                <div className="relative">
-                  <select
-                    value={selectedCompany}
-                    onChange={(e) => {
-                      const comp = e.target.value;
-                      setSelectedCompany(comp);
-                      setSelectedModel('');
-                      if (comp === 'Other') {
-                        setIsManualEntry(true);
-                        handleChange('vehicleName', '');
-                      } else if (comp) {
-                        setIsManualEntry(false);
-                        handleChange('vehicleName', comp);
-                      } else {
-                        setIsManualEntry(false);
-                        handleChange('vehicleName', '');
-                      }
-                    }}
-                    className="w-full rounded-xl border border-slate-300 dark:border-neutral-800 bg-white dark:bg-[#121212] py-2.5 pl-3 pr-8 text-xs font-bold text-slate-900 dark:text-white appearance-none focus:border-slate-900 dark:focus:border-amber-400 focus:ring-2 focus:ring-amber-400/20 shadow-xs transition-all truncate cursor-pointer"
-                  >
-                    <option value="" className="bg-white dark:bg-black text-slate-900 dark:text-white">— Select Make —</option>
-                    {INDIAN_VEHICLE_BRANDS.map((b) => (
-                      <option key={b.company} value={b.company} className="bg-white dark:bg-black text-slate-900 dark:text-white">
-                        {b.company}
-                      </option>
-                    ))}
-                  </select>
-                  <span className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-slate-400 text-xs">
-                    <ChevronDown size={14} />
-                  </span>
-                </div>
-              </div>
-
-              {/* Model Selection */}
-              <div className="space-y-1">
-                <label className="block text-[11px] font-bold text-slate-700 dark:text-neutral-300 uppercase tracking-tight">
-                  Model <span className="text-rose-500">*</span>
-                </label>
-                <div className="relative">
-                  <select
-                    disabled={!selectedCompany || selectedCompany === 'Other'}
-                    value={selectedModel}
-                    onChange={(e) => {
-                      const mod = e.target.value;
-                      setSelectedModel(mod);
-                      if (mod) {
-                        handleChange('vehicleName', `${selectedCompany} ${mod}`);
-                      } else {
-                        handleChange('vehicleName', selectedCompany);
-                      }
-                    }}
-                    className="w-full rounded-xl border border-slate-300 dark:border-neutral-800 bg-white dark:bg-[#121212] py-2.5 pl-3 pr-8 text-xs font-bold text-slate-900 dark:text-white disabled:bg-slate-100 dark:disabled:bg-neutral-900 disabled:text-slate-400 disabled:cursor-not-allowed appearance-none focus:border-slate-900 dark:focus:border-amber-400 focus:ring-2 focus:ring-amber-400/20 shadow-xs transition-all truncate cursor-pointer"
-                  >
-                    <option value="" className="bg-white dark:bg-black text-slate-900 dark:text-white">
-                      {!selectedCompany
-                        ? '— Select Model —'
-                        : selectedCompany === 'Other'
-                        ? '— Manual Entry —'
-                        : '— Select Model —'}
-                    </option>
-                    {selectedCompany &&
-                      selectedCompany !== 'Other' &&
-                      INDIAN_VEHICLE_BRANDS.find((b) => b.company === selectedCompany)?.models.map((mod) => (
-                        <option key={mod} value={mod} className="bg-white dark:bg-black text-slate-900 dark:text-white">
-                          {mod}
-                        </option>
-                      ))}
-                  </select>
-                  <span className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-slate-400 text-xs">
-                    <ChevronDown size={14} />
-                  </span>
-                </div>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
-
-            {/* MANUAL ENTRY INPUT */}
-            {isManualEntry && (
-              <input
-                type="text"
-                value={formData.vehicleName}
-                onChange={(e) => handleChange('vehicleName', e.target.value)}
-                placeholder="Custom vehicle name (e.g. BMW X5)..."
-                className="w-full min-h-[40px] px-3 bg-white dark:bg-[#121212] border border-slate-300 dark:border-neutral-800 rounded-xl text-xs text-slate-900 dark:text-white font-semibold placeholder:text-slate-400 dark:placeholder:text-neutral-500 focus:outline-none focus:border-slate-900 dark:focus:border-amber-400 focus:ring-2 focus:ring-amber-400/20"
-                autoFocus
-              />
-            )}
 
             {/* Location Input */}
             <div className="space-y-1.5 pt-0.5">
@@ -876,9 +816,12 @@ export const JobSheet: React.FC<JobSheetProps> = ({
                   <MapPin size={15} />
                 </span>
                 <input
+                  ref={locationInputRef}
                   type="text"
+                  enterKeyHint="next"
                   value={formData.location}
                   onChange={(e) => handleChange('location', e.target.value)}
+                  onKeyDown={(e) => focusNextOnEnter(e, servicePickerBtnRef)}
                   placeholder="e.g. Wash Bay 02 / Detailing Booth A"
                   className="w-full rounded-xl border-none pl-10 pr-3.5 py-2.5 text-xs font-semibold text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-neutral-500 focus:ring-0 focus:outline-none bg-transparent"
                 />
@@ -892,6 +835,7 @@ export const JobSheet: React.FC<JobSheetProps> = ({
               </label>
 
               <button
+                ref={servicePickerBtnRef}
                 type="button"
                 onClick={() => setShowDropdownPicker(!showDropdownPicker)}
                 className={`w-full min-h-[42px] px-3.5 py-2.5 bg-white dark:bg-[#121212] border ${
@@ -1043,14 +987,17 @@ export const JobSheet: React.FC<JobSheetProps> = ({
                 DESCRIPTION
               </label>
               <textarea
+                ref={descriptionInputRef}
+                enterKeyHint="next"
                 value={formData.description}
                 onChange={(e) => {
                   isDescriptionManualRef.current = true;
                   handleChange('description', e.target.value);
                 }}
+                onKeyDown={(e) => focusNextOnEnter(e, priceInputRef)}
                 placeholder="Enter description here..."
-                rows={3}
-                className="description-textarea w-full rounded-xl border border-slate-300 dark:border-neutral-800 bg-white dark:bg-[#121212] px-3.5 py-2.5 text-xs sm:text-sm font-bold text-red-600 dark:text-red-500 placeholder:text-red-500 placeholder:font-normal dark:placeholder:text-red-400/80 dark:placeholder:font-normal focus:border-slate-900 dark:focus:border-amber-400 focus:ring-2 focus:ring-amber-400/20 focus:outline-none transition-all shadow-xs resize-y"
+                rows={1}
+                className="description-textarea w-full h-[52px] min-h-[52px] rounded-xl border border-slate-300 dark:border-neutral-800 bg-white dark:bg-[#121212] px-3.5 py-2.5 text-xs sm:text-sm font-bold text-red-600 dark:text-red-500 placeholder:text-red-500 placeholder:font-normal dark:placeholder:text-red-400/80 dark:placeholder:font-normal focus:border-slate-900 dark:focus:border-amber-400 focus:ring-2 focus:ring-amber-400/20 focus:outline-none transition-all shadow-xs resize-y"
               />
             </div>
 
@@ -1064,6 +1011,7 @@ export const JobSheet: React.FC<JobSheetProps> = ({
                   ₹
                 </span>
                 <input
+                  ref={priceInputRef}
                   type="number"
                   value={formData.price}
                   onChange={(e) => handleChange('price', e.target.value)}

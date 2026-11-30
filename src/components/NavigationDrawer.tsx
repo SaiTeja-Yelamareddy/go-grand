@@ -1,11 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { X, Smartphone, Users, CreditCard, MessageSquare, Database, KeyRound } from 'lucide-react';
+import { X, Smartphone, Users, CreditCard, MessageSquare, Database, KeyRound, Palette } from 'lucide-react';
 import { logoutOwner, logoutStaff, getCurrentStaff } from '../config/authConfig';
 import { WhatsAppSettingsModal } from './WhatsAppSettingsModal';
 import { UpiSettingsModal } from './UpiSettingsModal';
 import { DatabaseStorageModal } from './DatabaseStorageModal';
 import { ChangeCredentialsModal } from './ChangeCredentialsModal';
+import { ThemeSettingsModal } from './ThemeSettingsModal';
 import { ThemeToggle } from './ThemeToggle';
 
 interface NavigationDrawerProps {
@@ -19,7 +20,7 @@ interface NavigationDrawerProps {
 interface MenuItem {
   label: string;
   path?: string;
-  action?: 'logout' | 'whatsapp' | 'upi' | 'database' | 'credentials';
+  action?: 'logout' | 'whatsapp' | 'upi' | 'database' | 'credentials' | 'theme';
 }
 
 export const NavigationDrawer: React.FC<NavigationDrawerProps> = ({
@@ -33,6 +34,7 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = ({
   const [isUpiModalOpen, setIsUpiModalOpen] = useState<boolean>(false);
   const [isDbModalOpen, setIsDbModalOpen] = useState<boolean>(false);
   const [isCredentialsModalOpen, setIsCredentialsModalOpen] = useState<boolean>(false);
+  const [isThemeModalOpen, setIsThemeModalOpen] = useState<boolean>(false);
   const currentStaff = getCurrentStaff();
 
   // Close on Escape key
@@ -72,6 +74,7 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = ({
     { label: 'NEW JOB', path: '/staff' },
     { label: "TODAY'S VEHICLES", path: '/staff/today' },
     { label: 'TOTAL VEHICLES', path: '/staff/vehicles' },
+    { label: 'THEME & COLORS', action: 'theme' },
     { label: 'LOGOUT', action: 'logout' },
   ];
 
@@ -81,10 +84,12 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = ({
     { label: 'TOTAL VEHICLES', path: '/owner/vehicles' },
     { label: 'MANAGE STAFF', path: '/owner/staff' },
     { label: 'ADD / UPDATE SERVICES', path: '/owner/services' },
+    { label: 'ADD / UPDATE VEHICLES', path: '/owner/vehicles-catalog' },
     { label: '💬 MESSAGE CUSTOMIZATION', path: '/owner/messages' },
     { label: 'UPI PAYMENT SETTINGS', action: 'upi' },
     { label: 'WHATSAPP LINKED DEVICE', action: 'whatsapp' },
     { label: 'DATABASE & BACKUP', action: 'database' },
+    { label: 'THEME & COLORS', action: 'theme' },
     { label: '⚙️ CHANGE LOGIN ID & PASSWORD', action: 'credentials' },
     { label: 'LOGOUT', action: 'logout' },
   ];
@@ -104,6 +109,9 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = ({
     } else if (item.action === 'credentials') {
       onClose();
       setIsCredentialsModalOpen(true);
+    } else if (item.action === 'theme') {
+      onClose();
+      setIsThemeModalOpen(true);
     } else if (item.action === 'logout') {
       onClose();
       if (mode === 'owner') {
@@ -118,7 +126,7 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = ({
     }
   };
 
-  if (!isOpen && !isWaModalOpen && !isUpiModalOpen && !isDbModalOpen && !isCredentialsModalOpen) return null;
+  if (!isOpen && !isWaModalOpen && !isUpiModalOpen && !isDbModalOpen && !isCredentialsModalOpen && !isThemeModalOpen) return null;
 
   return (
     <>
@@ -176,6 +184,7 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = ({
                   const isUpi = item.action === 'upi';
                   const isDatabase = item.action === 'database';
                   const isCredentials = item.action === 'credentials';
+                  const isTheme = item.action === 'theme';
                   const isManageStaff = item.path === '/owner/staff';
                   const isMessages = item.path === '/owner/messages';
 
@@ -201,6 +210,7 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = ({
                       <span className="flex items-center space-x-2.5">
                         {isCredentials && <KeyRound className="w-4 h-4 text-purple-600 dark:text-purple-400 shrink-0" />}
                         {isDatabase && <Database className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />}
+                        {isTheme && <Palette className="w-4 h-4 text-pink-600 dark:text-pink-400 shrink-0" />}
                         {isUpi && <CreditCard className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />}
                         {isWhatsApp && <Smartphone className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />}
                         {isManageStaff && <Users className="w-4 h-4 text-current shrink-0" />}
@@ -244,6 +254,12 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = ({
       <ChangeCredentialsModal
         isOpen={isCredentialsModalOpen}
         onClose={() => setIsCredentialsModalOpen(false)}
+      />
+
+      {/* Theme & Colors Modal */}
+      <ThemeSettingsModal
+        isOpen={isThemeModalOpen}
+        onClose={() => setIsThemeModalOpen(false)}
       />
     </>
   );

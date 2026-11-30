@@ -1,7 +1,11 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { CheckCircle2, RefreshCw, LogOut, Send, Smartphone, AlertCircle, X, Server, Globe } from 'lucide-react';
 import { io, Socket } from 'socket.io-client';
-import { getWhatsAppBackendUrl } from '../config/apiConfig';
+import {
+  getSupabaseAccessToken,
+  getWhatsAppBackendUrl,
+  probeWhatsAppBackendHealth,
+} from '../config/apiConfig';
 import { sendWhatsAppMessageViaBackend, classifyWhatsAppError } from '../utils/invoiceUtils';
 import { useNotifications } from './NotificationSystem';
 
@@ -69,30 +73,45 @@ export const WhatsAppSettingsModal: React.FC<WhatsAppSettingsModalProps> = ({ is
     const timeoutId = setTimeout(() => controller.abort(), 12000);
 
     try {
-      console.log(`[WHATSAPP HEALTH] GET ${activeBackendUrl}/api/whatsapp/status`);
-      const res = await fetch(`${activeBackendUrl}/api/whatsapp/status`, {
-        method: 'GET',
-        signal: controller.signal,
-      });
-      clearTimeout(timeoutId);
+      const token = await getSupabaseAccessToken();
+      if (token) {
+        console.log(`[WHATSAPP HEALTH] GET ${activeBackendUrl}/api/whatsapp/status`);
+        const res = await fetch(`${activeBackendUrl}/api/whatsapp/status`, {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${token}` },
+          signal: controller.signal,
+        });
 
-      if (res.ok) {
-        const data = await res.json();
+        if (res.ok) {
+          const data = await res.json();
+          retryAttemptRef.current = 0;
+          clearRetryTimer();
+          setServerOnline(true);
+          if (data.connected) {
+            setStatus('connected');
+            setConnectedUser(data.user);
+          } else if (data.qrCode) {
+            setStatus('qr_ready');
+            setQrCode(data.qrCode);
+          } else if (data.diagnostics?.last_disconnect_code === 401 || data.diagnostics?.last_disconnect_reason === 'Logged out') {
+            setStatus('logged_out');
+          } else if (data.diagnostics?.reconnect_attempts > 0) {
+            setStatus('reconnecting');
+          } else {
+            setStatus('connecting');
+          }
+          return;
+        }
+      }
+
+      const health = await probeWhatsAppBackendHealth(activeBackendUrl);
+      if (health.online) {
         retryAttemptRef.current = 0;
         clearRetryTimer();
         setServerOnline(true);
-        if (data.connected) {
+        if (health.whatsappConnected) {
           setStatus('connected');
-          setConnectedUser(data.user);
-        } else if (data.qrCode) {
-          setStatus('qr_ready');
-          setQrCode(data.qrCode);
-        } else if (data.diagnostics?.last_disconnect_code === 401 || data.diagnostics?.last_disconnect_reason === 'Logged out') {
-          setStatus('logged_out');
-        } else if (data.diagnostics?.reconnect_attempts > 0) {
-          setStatus('reconnecting');
-        } else if (data.isConnecting) {
-          setStatus('connecting');
+          setConnectedUser(health.user || null);
         } else {
           setStatus('connecting');
         }
@@ -102,9 +121,23 @@ export const WhatsAppSettingsModal: React.FC<WhatsAppSettingsModalProps> = ({ is
       }
     } catch (err) {
       console.warn('[WHATSAPP HEALTH] Check failed or timed out:', err);
-      setServerOnline(false);
-      scheduleStatusRetry();
+      const health = await probeWhatsAppBackendHealth(activeBackendUrl);
+      if (health.online) {
+        retryAttemptRef.current = 0;
+        clearRetryTimer();
+        setServerOnline(true);
+        if (health.whatsappConnected) {
+          setStatus('connected');
+          setConnectedUser(health.user || null);
+        } else {
+          setStatus('connecting');
+        }
+      } else {
+        setServerOnline(false);
+        scheduleStatusRetry();
+      }
     } finally {
+      clearTimeout(timeoutId);
       setIsLoading(false);
     }
   };

@@ -1,6 +1,10 @@
 import React, { createContext, useContext, useEffect, useState, useRef } from 'react';
 import { io, Socket } from 'socket.io-client';
-import { getWhatsAppBackendUrl } from '../config/apiConfig';
+import {
+  getSupabaseAccessToken,
+  getWhatsAppBackendUrl,
+  probeWhatsAppBackendHealth,
+} from '../config/apiConfig';
 import { useNotifications } from '../components/NotificationSystem';
 
 interface WhatsAppContextType {
@@ -57,18 +61,53 @@ export const WhatsAppProvider: React.FC<React.PropsWithChildren> = ({ children }
     const timeoutId = setTimeout(() => controller.abort(), 12000);
 
     try {
-      const res = await fetch(`${activeBackendUrl}/api/whatsapp/status`, {
-        method: 'GET',
-        signal: controller.signal,
-      });
-      clearTimeout(timeoutId);
+      const token = await getSupabaseAccessToken();
+      if (token) {
+        const res = await fetch(`${activeBackendUrl}/api/whatsapp/status`, {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${token}` },
+          signal: controller.signal,
+        });
 
-      if (res.ok) {
-        const data = await res.json();
+        if (res.ok) {
+          const data = await res.json();
+          retryAttemptRef.current = 0;
+          clearRetryTimer();
+          setServerOnline(true);
+
+          if (isRecoveringRef.current) {
+            isRecoveringRef.current = false;
+            if (notificationIdRef.current) dismiss(notificationIdRef.current);
+            notify({
+              type: 'success',
+              title: 'WhatsApp Ready ✓',
+              message: 'The WhatsApp service is connected.',
+              duration: 4000,
+            });
+          }
+
+          if (data.connected) {
+            setStatus('connected');
+            setConnectedUser(data.user);
+          } else if (data.qrCode) {
+            setStatus('qr_ready');
+            setQrCode(data.qrCode);
+          } else if (data.diagnostics?.last_disconnect_code === 401 || data.diagnostics?.last_disconnect_reason === 'Logged out') {
+            setStatus('logged_out');
+          } else if (data.diagnostics?.reconnect_attempts > 0) {
+            setStatus('reconnecting');
+          } else {
+            setStatus('connecting');
+          }
+          return;
+        }
+      }
+
+      const health = await probeWhatsAppBackendHealth(activeBackendUrl);
+      if (health.online) {
         retryAttemptRef.current = 0;
         clearRetryTimer();
         setServerOnline(true);
-        
         if (isRecoveringRef.current) {
           isRecoveringRef.current = false;
           if (notificationIdRef.current) dismiss(notificationIdRef.current);
@@ -76,28 +115,19 @@ export const WhatsAppProvider: React.FC<React.PropsWithChildren> = ({ children }
             type: 'success',
             title: 'WhatsApp Ready ✓',
             message: 'The WhatsApp service is connected.',
-            duration: 4000
+            duration: 4000,
           });
         }
-
-        if (data.connected) {
+        if (health.whatsappConnected) {
           setStatus('connected');
-          setConnectedUser(data.user);
-        } else if (data.qrCode) {
-          setStatus('qr_ready');
-          setQrCode(data.qrCode);
-        } else if (data.diagnostics?.last_disconnect_code === 401 || data.diagnostics?.last_disconnect_reason === 'Logged out') {
-          setStatus('logged_out');
-        } else if (data.diagnostics?.reconnect_attempts > 0) {
-          setStatus('reconnecting');
-        } else if (data.isConnecting) {
-          setStatus('connecting');
+          setConnectedUser(health.user || null);
         } else {
           setStatus('connecting');
         }
-      } else {
-        throw new Error('Not OK');
+        return;
       }
+
+      throw new Error(health.error || 'Not OK');
     } catch (err) {
       setServerOnline(false);
       
@@ -115,6 +145,7 @@ export const WhatsAppProvider: React.FC<React.PropsWithChildren> = ({ children }
       
       scheduleStatusRetry();
     } finally {
+      clearTimeout(timeoutId);
       setIsLoading(false);
     }
   };

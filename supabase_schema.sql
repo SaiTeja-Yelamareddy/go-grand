@@ -75,6 +75,92 @@ CREATE INDEX IF NOT EXISTS idx_jobs_vehicle_number ON public.jobs (vehicle_numbe
 CREATE INDEX IF NOT EXISTS idx_jobs_created_at ON public.jobs (created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_jobs_phone_number ON public.jobs (phone_number);
 
+-- 1b. Table: deleted_jobs (7-day soft-deleted vehicle records)
+CREATE TABLE IF NOT EXISTS public.deleted_jobs (
+    id TEXT PRIMARY KEY,
+    job_data JSONB NOT NULL,
+    deleted_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now()),
+    deleted_by TEXT NOT NULL DEFAULT 'Owner',
+    expires_at TIMESTAMPTZ NOT NULL DEFAULT (timezone('utc'::text, now()) + interval '7 days')
+);
+
+CREATE INDEX IF NOT EXISTS idx_deleted_jobs_expires_at ON public.deleted_jobs (expires_at);
+CREATE INDEX IF NOT EXISTS idx_deleted_jobs_deleted_at ON public.deleted_jobs (deleted_at DESC);
+
+ALTER TABLE public.deleted_jobs ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON public.deleted_jobs FROM PUBLIC, anon;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.deleted_jobs TO authenticated, service_role;
+
+DROP POLICY IF EXISTS "Allow read operations on deleted_jobs" ON public.deleted_jobs;
+DROP POLICY IF EXISTS "Allow owner read operations on deleted_jobs" ON public.deleted_jobs;
+CREATE POLICY "Allow owner read operations on deleted_jobs"
+    ON public.deleted_jobs
+    FOR SELECT
+    USING (
+        auth.role() = 'service_role'
+        OR (
+            auth.role() = 'authenticated'
+            AND (auth.jwt() -> 'app_metadata' ->> 'role') = 'OWNER'
+        )
+    );
+
+DROP POLICY IF EXISTS "Allow validated inserts on deleted_jobs" ON public.deleted_jobs;
+DROP POLICY IF EXISTS "Allow owner validated inserts on deleted_jobs" ON public.deleted_jobs;
+CREATE POLICY "Allow owner validated inserts on deleted_jobs"
+    ON public.deleted_jobs
+    FOR INSERT
+    WITH CHECK (
+        (
+            auth.role() = 'service_role'
+            OR (
+                auth.role() = 'authenticated'
+                AND (auth.jwt() -> 'app_metadata' ->> 'role') = 'OWNER'
+            )
+        )
+        AND length(trim(id)) > 0
+        AND jsonb_typeof(job_data) = 'object'
+        AND deleted_by = 'Owner'
+    );
+
+DROP POLICY IF EXISTS "Allow updates on deleted_jobs" ON public.deleted_jobs;
+DROP POLICY IF EXISTS "Allow owner updates on deleted_jobs" ON public.deleted_jobs;
+CREATE POLICY "Allow owner updates on deleted_jobs"
+    ON public.deleted_jobs
+    FOR UPDATE
+    USING (
+        auth.role() = 'service_role'
+        OR (
+            auth.role() = 'authenticated'
+            AND (auth.jwt() -> 'app_metadata' ->> 'role') = 'OWNER'
+        )
+    )
+    WITH CHECK (
+        (
+            auth.role() = 'service_role'
+            OR (
+                auth.role() = 'authenticated'
+                AND (auth.jwt() -> 'app_metadata' ->> 'role') = 'OWNER'
+            )
+        )
+        AND length(trim(id)) > 0
+        AND jsonb_typeof(job_data) = 'object'
+        AND deleted_by = 'Owner'
+    );
+
+DROP POLICY IF EXISTS "Allow deletions on deleted_jobs" ON public.deleted_jobs;
+DROP POLICY IF EXISTS "Allow owner deletions on deleted_jobs" ON public.deleted_jobs;
+CREATE POLICY "Allow owner deletions on deleted_jobs"
+    ON public.deleted_jobs
+    FOR DELETE
+    USING (
+        auth.role() = 'service_role'
+        OR (
+            auth.role() = 'authenticated'
+            AND (auth.jwt() -> 'app_metadata' ->> 'role') = 'OWNER'
+        )
+    );
+
 -- 2. Table: staff_profiles (Staff credentials and access levels)
 CREATE TABLE IF NOT EXISTS public.staff_profiles (
     id TEXT PRIMARY KEY,

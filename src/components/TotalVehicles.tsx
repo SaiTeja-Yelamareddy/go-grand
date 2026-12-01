@@ -8,9 +8,14 @@ import {
   syncJobsFromSupabase,
   getDeletedJobRecords,
   syncDeletedJobsFromSupabase,
+  consumeAutoExpiredDeletedCount,
+  getRemainingRetention,
   formatNumericDateIST,
   deleteJobRecord,
   restoreJobRecord,
+  permanentlyDeleteDeletedJobRecord,
+  permanentlyDeleteSelectedDeletedJobRecords,
+  deleteAllDeletedJobRecords,
   type JobRecord,
   type DeletedJobRecord,
 } from '../utils/draftStorage';
@@ -49,13 +54,18 @@ export const TotalVehicles: React.FC<TotalVehiclesProps> = ({
   onInstallApp,
 }) => {
   const navigate = useNavigate();
-  const { notify, notifyWhatsAppState } = useNotifications();
+  const { notify, notifyWhatsAppState, confirm } = useNotifications();
   const [drawerOpen, setDrawerOpen] = useState(false);
 
   const [allRecords, setAllRecords] = useState<JobRecord[]>([]);
   const [deletedRecords, setDeletedRecords] = useState<DeletedJobRecord[]>([]);
   const [viewMode, setViewMode] = useState<'active' | 'deleted'>('active');
   const [restoringId, setRestoringId] = useState<string | null>(null);
+  const [deletingPermanentId, setDeletingPermanentId] = useState<string | null>(null);
+  const [deletingSelected, setDeletingSelected] = useState(false);
+  const [deletingAll, setDeletingAll] = useState(false);
+  const [selectedDeletedIds, setSelectedDeletedIds] = useState<string[]>([]);
+  const [countdownNowMs, setCountdownNowMs] = useState<number>(() => Date.now());
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedMonth, setSelectedMonth] = useState<string>('all');
   const [selectedYear, setSelectedYear] = useState<string>('all');
@@ -86,7 +96,7 @@ export const TotalVehicles: React.FC<TotalVehiclesProps> = ({
       notify({
         type: 'success',
         title: 'Vehicle Record Deleted',
-        message: 'The vehicle record has been moved to Deleted Vehicles.',
+        message: 'Vehicle moved to Deleted Vehicles. It will be permanently deleted after 7 days unless restored.',
         duration: 6000,
         actionLabel: 'Undo',
         onAction: () => { void handleUndoDelete(deletedRecord); },
@@ -103,7 +113,7 @@ export const TotalVehicles: React.FC<TotalVehiclesProps> = ({
     try {
       await restoreJobRecord(deletedRecord);
       reloadRecords();
-      notify({ type: 'success', title: 'Vehicle Record Restored', message: 'The vehicle record is back in Total Vehicles.' });
+      notify({ type: 'success', title: 'Vehicle Restored', message: 'Vehicle successfully restored.' });
     } catch (err: any) {
       notify({ type: 'error', title: 'Restore Failed', message: err?.message || 'The vehicle record could not be restored.' });
     }
@@ -117,8 +127,8 @@ export const TotalVehicles: React.FC<TotalVehiclesProps> = ({
       reloadRecords();
       notify({
         type: 'success',
-        title: 'Vehicle Record Restored',
-        message: `${record.vehicleNumber} is back in active vehicles.`,
+        title: 'Vehicle Restored',
+        message: 'Vehicle successfully restored.',
       });
     } catch (err: any) {
       notify({
@@ -131,9 +141,143 @@ export const TotalVehicles: React.FC<TotalVehiclesProps> = ({
     }
   };
 
+  const handlePermanentDeleteDeletedRecord = async (record: DeletedJobRecord) => {
+    if (mode !== 'owner' || deletingPermanentId === record.id || deletingSelected || deletingAll) return;
+    const confirmed = await confirm({
+      title: 'Permanently Delete Vehicle?',
+      message: `Permanently delete ${record.vehicleNumber} (${record.customerName}) from Deleted Vehicles? This action cannot be undone. Active jobs will not be affected.`,
+      confirmText: 'Delete Permanently',
+      cancelText: 'Cancel',
+      variant: 'danger',
+    });
+    if (!confirmed) return;
+
+    setDeletingPermanentId(record.id);
+    try {
+      await permanentlyDeleteDeletedJobRecord(record.id);
+      setSelectedDeletedIds((prev) => prev.filter((id) => id !== record.id));
+      reloadRecords();
+      notify({
+        type: 'success',
+        title: 'Deleted Permanently',
+        message: `${record.vehicleNumber} was permanently removed from Deleted Vehicles.`,
+      });
+    } catch (err: any) {
+      notify({
+        type: 'error',
+        title: 'Permanent Delete Failed',
+        message: err?.message || 'Could not permanently delete this vehicle record.',
+      });
+    } finally {
+      setDeletingPermanentId(null);
+    }
+  };
+
+  const handleToggleSelectDeleted = (id: string) => {
+    setSelectedDeletedIds((prev) =>
+      prev.includes(id) ? prev.filter((itemId) => itemId !== id) : [...prev, id]
+    );
+  };
+
+  const handleToggleSelectAllDeleted = () => {
+    if (deletedRecords.length === 0) return;
+    setSelectedDeletedIds((prev) =>
+      prev.length === deletedRecords.length ? [] : deletedRecords.map((item) => item.id)
+    );
+  };
+
+  const handlePermanentDeleteSelected = async () => {
+    const count = selectedDeletedIds.length;
+    if (mode !== 'owner' || count === 0 || deletingSelected || deletingAll) return;
+
+    const confirmed = await confirm({
+      title: `Delete ${count} Selected ${count === 1 ? 'Vehicle' : 'Vehicles'} Permanently?`,
+      message: `You are about to permanently delete ${count} selected deleted ${count === 1 ? 'vehicle' : 'vehicles'}. This action cannot be undone. Active vehicles will not be affected.`,
+      confirmText: `Delete Selected Permanently (${count})`,
+      cancelText: 'Cancel',
+      variant: 'danger',
+    });
+    if (!confirmed) return;
+
+    setDeletingSelected(true);
+    try {
+      const result = await permanentlyDeleteSelectedDeletedJobRecords(selectedDeletedIds);
+      const remainingSet = new Set(result.remaining.map((r) => r.id));
+      setSelectedDeletedIds((prev) => prev.filter((id) => remainingSet.has(id)));
+      reloadRecords();
+      if (result.failedCount > 0) {
+        notify({
+          type: 'warning',
+          title: 'Partial Delete Completed',
+          message: `${result.deletedCount} deleted permanently; ${result.failedCount} could not be removed.`,
+        });
+      } else {
+        notify({
+          type: 'success',
+          title: 'Selected Vehicles Deleted Permanently',
+          message: `${result.deletedCount} selected deleted ${result.deletedCount === 1 ? 'vehicle' : 'vehicles'} permanently removed.`,
+        });
+      }
+    } catch (err: any) {
+      notify({
+        type: 'error',
+        title: 'Delete Selected Failed',
+        message: err?.message || 'Could not permanently delete selected vehicles.',
+      });
+    } finally {
+      setDeletingSelected(false);
+    }
+  };
+
+  const handleDeleteAllDeletedRecords = async () => {
+    const total = deletedRecords.length;
+    if (mode !== 'owner' || total === 0 || deletingAll || deletingSelected) return;
+
+    const confirmed = await confirm({
+      title: 'Empty Deleted Vehicles?',
+      message: `You are about to permanently delete all ${total} deleted ${total === 1 ? 'vehicle' : 'vehicles'}. This action cannot be undone.`,
+      confirmText: 'Permanently Delete All',
+      cancelText: 'Cancel',
+      variant: 'danger',
+    });
+    if (!confirmed) return;
+
+    setDeletingAll(true);
+    try {
+      const result = await deleteAllDeletedJobRecords();
+      setSelectedDeletedIds([]);
+      reloadRecords();
+      if (result.failedCount > 0) {
+        notify({
+          type: 'warning',
+          title: 'Partial Delete Completed',
+          message: `${result.deletedCount} deleted permanently; ${result.failedCount} could not be removed.`,
+        });
+      } else {
+        notify({
+          type: 'success',
+          title: 'Deleted Vehicles Emptied',
+          message: `All ${result.deletedCount} deleted ${result.deletedCount === 1 ? 'vehicle' : 'vehicles'} permanently removed.`,
+        });
+      }
+    } catch (err: any) {
+      notify({
+        type: 'error',
+        title: 'Empty Deleted Vehicles Failed',
+        message: err?.message || 'Could not permanently delete all deleted vehicles.',
+      });
+    } finally {
+      setDeletingAll(false);
+    }
+  };
+
   const reloadRecords = () => {
-    setAllRecords(getAllJobRecords());
-    setDeletedRecords(getDeletedJobRecords());
+    const active = getAllJobRecords();
+    const deleted = getDeletedJobRecords();
+    setAllRecords(active);
+    setDeletedRecords(deleted);
+    const validIds = new Set(deleted.map((d) => d.id));
+    setSelectedDeletedIds((prev) => prev.filter((id) => validIds.has(id)));
   };
 
   useEffect(() => {
@@ -142,9 +286,26 @@ export const TotalVehicles: React.FC<TotalVehiclesProps> = ({
       reloadRecords();
     });
     syncDeletedJobsFromSupabase().then(() => {
+      const expiredCount = consumeAutoExpiredDeletedCount();
       reloadRecords();
+      if (expiredCount > 0) {
+        notify({
+          type: 'info',
+          title: 'Automatic 7-Day Cleanup',
+          message: `${expiredCount} expired deleted ${expiredCount === 1 ? 'vehicle was' : 'vehicles were'} permanently deleted after 7 days.`,
+        });
+      }
     });
   }, []);
+
+  useEffect(() => {
+    if (viewMode !== 'deleted') return;
+    setCountdownNowMs(Date.now());
+    const timer = window.setInterval(() => {
+      setCountdownNowMs(Date.now());
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, [viewMode]);
 
   // Close three-dot popup when clicking outside
   useEffect(() => {
@@ -354,13 +515,54 @@ export const TotalVehicles: React.FC<TotalVehiclesProps> = ({
 
         {mode === 'owner' && viewMode === 'deleted' ? (
           <div className="bg-white dark:bg-[#0A0A0A] border border-slate-200 dark:border-[#1F1F1F] rounded-2xl shadow-xs overflow-hidden">
-            <div className="px-4 py-3 bg-slate-50 dark:bg-[#121212] border-b border-slate-200 dark:border-[#1F1F1F] flex items-center justify-between">
-              <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-900 dark:text-white">
-                Deleted Vehicles
-              </h3>
-              <span className="text-[11px] font-bold text-slate-500 dark:text-neutral-400">
-                {deletedRecords.length} {deletedRecords.length === 1 ? 'record' : 'records'}
-              </span>
+            <div className="px-4 py-3 bg-slate-50 dark:bg-[#121212] border-b border-slate-200 dark:border-[#1F1F1F] flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-900 dark:text-white">
+                  Deleted Vehicles ({deletedRecords.length})
+                </h3>
+                <p className="text-[11px] font-medium text-slate-500 dark:text-neutral-400">
+                  Deleted vehicles are automatically permanently deleted after 7 days.
+                </p>
+              </div>
+              {deletedRecords.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="inline-flex items-center gap-2 px-3 min-h-[36px] rounded-xl border border-slate-200 dark:border-[#262626] bg-white dark:bg-[#0A0A0A] text-[11px] font-bold text-slate-700 dark:text-neutral-200 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={deletedRecords.length > 0 && selectedDeletedIds.length === deletedRecords.length}
+                      onChange={handleToggleSelectAllDeleted}
+                      disabled={deletingAll || deletingSelected}
+                      className="w-4 h-4 rounded accent-rose-600 cursor-pointer"
+                    />
+                    <span>
+                      {selectedDeletedIds.length === deletedRecords.length ? 'Deselect All' : 'Select All'}
+                      {selectedDeletedIds.length > 0 ? ` (${selectedDeletedIds.length} selected)` : ''}
+                    </span>
+                  </label>
+                  <button
+                    type="button"
+                    disabled={selectedDeletedIds.length === 0 || deletingSelected || deletingAll}
+                    onClick={handlePermanentDeleteSelected}
+                    className="px-3.5 min-h-[36px] rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-extrabold uppercase tracking-wider flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                  >
+                    <Trash2 size={13} />
+                    <span>
+                      {deletingSelected
+                        ? 'Deleting Selected...'
+                        : `Delete Selected Permanently (${selectedDeletedIds.length})`}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={deletingAll || deletingSelected}
+                    onClick={handleDeleteAllDeletedRecords}
+                    className="px-3.5 min-h-[36px] rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-extrabold uppercase tracking-wider flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition-colors"
+                  >
+                    <Trash2 size={13} />
+                    <span>{deletingAll ? 'Emptying...' : 'Empty Deleted Vehicles'}</span>
+                  </button>
+                </div>
+              )}
             </div>
 
             {deletedRecords.length === 0 ? (
@@ -371,43 +573,85 @@ export const TotalVehicles: React.FC<TotalVehiclesProps> = ({
               </div>
             ) : (
               <div className="divide-y divide-slate-200 dark:divide-[#1F1F1F]">
-                {deletedRecords.map((item) => (
-                  <div
-                    key={item.id}
-                    className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/70 dark:hover:bg-[#121212]/70 transition-colors"
-                  >
-                    <div className="space-y-1 min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-sm font-black text-slate-900 dark:text-white tracking-wide">
-                          {item.vehicleNumber}
-                        </span>
-                        {item.vehicleName && (
-                          <span className="text-xs font-semibold text-slate-600 dark:text-neutral-300">
-                            ({item.vehicleName})
-                          </span>
-                        )}
-                        <span className="text-xs font-extrabold text-emerald-700 dark:text-emerald-400">
-                          ₹{item.price || '0'}
-                        </span>
-                      </div>
-                      <p className="text-xs font-semibold text-slate-700 dark:text-neutral-300">
-                        {item.customerName} {item.phoneNumber ? `· ${item.phoneNumber}` : ''}
-                      </p>
-                      <p className="text-[11px] text-slate-500 dark:text-neutral-400">
-                        {formatServices(item.services || item.service)} · Deleted {formatDate(item.deletedAt)}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={restoringId === item.id}
-                      onClick={() => handleRestoreDeletedRecord(item)}
-                      className="px-4 min-h-[38px] rounded-xl bg-slate-900 dark:bg-white text-white dark:text-black text-xs font-extrabold uppercase tracking-wider flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
+                {deletedRecords.map((item) => {
+                  const retention = getRemainingRetention(item.expiresAt, countdownNowMs);
+                  const isBusy = restoringId === item.id || deletingPermanentId === item.id || deletingSelected || deletingAll;
+                  const isSelected = selectedDeletedIds.includes(item.id);
+                  return (
+                    <div
+                      key={item.id}
+                      className={`p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${
+                        isSelected
+                          ? 'bg-rose-50/50 dark:bg-rose-950/15'
+                          : 'hover:bg-slate-50/70 dark:hover:bg-[#121212]/70'
+                      }`}
                     >
-                      <RotateCcw size={14} />
-                      <span>{restoringId === item.id ? 'Restoring...' : 'Restore'}</span>
-                    </button>
-                  </div>
-                ))}
+                      <div className="flex items-start gap-3 min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={isSelected}
+                          onChange={() => handleToggleSelectDeleted(item.id)}
+                          disabled={isBusy}
+                          aria-label={`Select deleted vehicle ${item.vehicleNumber}`}
+                          className="mt-1 w-4 h-4 rounded accent-rose-600 cursor-pointer shrink-0"
+                        />
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-sm font-black text-slate-900 dark:text-white tracking-wide">
+                              {item.vehicleNumber}
+                            </span>
+                            {item.vehicleName && (
+                              <span className="text-xs font-semibold text-slate-600 dark:text-neutral-300">
+                                ({item.vehicleName})
+                              </span>
+                            )}
+                            <span className="text-xs font-extrabold text-emerald-700 dark:text-emerald-400">
+                              ₹{item.price || '0'}
+                            </span>
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wide ${
+                                retention.expired
+                                  ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                                  : retention.remainingDays <= 2
+                                  ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                                  : 'bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300'
+                              }`}
+                            >
+                              {retention.label}
+                            </span>
+                          </div>
+                          <p className="text-xs font-semibold text-slate-700 dark:text-neutral-300">
+                            {item.customerName} {item.phoneNumber ? `· ${item.phoneNumber}` : ''}
+                          </p>
+                          <p className="text-[11px] text-slate-500 dark:text-neutral-400">
+                            {formatServices(item.services || item.service)} · Deleted {formatDate(item.deletedAt)} · Permanent Deletion {formatDate(item.expiresAt)}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          disabled={isBusy || retention.expired}
+                          onClick={() => handleRestoreDeletedRecord(item)}
+                          className="px-3.5 min-h-[38px] rounded-xl bg-slate-900 dark:bg-white text-white dark:text-black text-xs font-extrabold uppercase tracking-wider flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        >
+                          <RotateCcw size={14} />
+                          <span>{restoringId === item.id ? 'Restoring...' : 'Back to Active'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handlePermanentDeleteDeletedRecord(item)}
+                          className="px-3 min-h-[38px] rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/30 hover:bg-rose-100 dark:hover:bg-rose-900/50 text-rose-700 dark:text-rose-300 text-xs font-extrabold uppercase tracking-wider flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 transition-colors"
+                          aria-label={`Permanently delete ${item.vehicleNumber}`}
+                        >
+                          <Trash2 size={14} />
+                          <span>{deletingPermanentId === item.id ? 'Deleting...' : 'Delete Permanently'}</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>

@@ -24,6 +24,13 @@ export interface JobRecord {
 
 export const JOBS_STORAGE_KEY = 'go-ground-jobs';
 export const DRAFTS_STORAGE_KEY = 'go-ground-drafts';
+export const DELETED_JOBS_STORAGE_KEY = 'go-ground-deleted-jobs';
+const DELETED_JOBS_SETTINGS_KEY = 'deleted_jobs';
+
+export interface DeletedJobRecord extends JobRecord {
+  deletedAt: string;
+  deletedBy?: string;
+}
 
 // Convert DB snake_case row to JobRecord
 export function mapRowToJobRecord(row: any): JobRecord {
@@ -104,29 +111,41 @@ export function getJobRecordById(id: string): JobRecord | undefined {
   return getAllJobRecords().find((j) => j.id === id);
 }
 
-// Asynchronously fetch all jobs from Supabase and sync local store
+let pendingJobsSync: Promise<JobRecord[]> | null = null;
+
+// Asynchronously fetch all jobs from Supabase and sync local store (deduplicated while in flight)
 export async function syncJobsFromSupabase(): Promise<JobRecord[]> {
+  if (pendingJobsSync) return pendingJobsSync;
+
+  pendingJobsSync = (async () => {
+    try {
+      const { data, error } = await supabase
+        .from('jobs')
+        .select('*')
+        .order('created_at', { ascending: false });
+
+      if (error) {
+        console.error('❌ Supabase fetch jobs error:', error.message);
+        return getAllJobRecords();
+      }
+
+      if (data) {
+        const mapped: JobRecord[] = data.map(mapRowToJobRecord);
+        localStorage.setItem(JOBS_STORAGE_KEY, JSON.stringify(mapped));
+        localStorage.setItem(DRAFTS_STORAGE_KEY, JSON.stringify(mapped));
+        return mapped;
+      }
+    } catch (err) {
+      console.error('❌ Supabase sync jobs exception:', err);
+    }
+    return getAllJobRecords();
+  })();
+
   try {
-    const { data, error } = await supabase
-      .from('jobs')
-      .select('*')
-      .order('created_at', { ascending: false });
-
-    if (error) {
-      console.error('❌ Supabase fetch jobs error:', error.message);
-      return getAllJobRecords();
-    }
-
-    if (data) {
-      const mapped: JobRecord[] = data.map(mapRowToJobRecord);
-      localStorage.setItem(JOBS_STORAGE_KEY, JSON.stringify(mapped));
-      localStorage.setItem(DRAFTS_STORAGE_KEY, JSON.stringify(mapped));
-      return mapped;
-    }
-  } catch (err) {
-    console.error('❌ Supabase sync jobs exception:', err);
+    return await pendingJobsSync;
+  } finally {
+    pendingJobsSync = null;
   }
-  return getAllJobRecords();
 }
 
 export async function saveJobRecord(
@@ -244,47 +263,218 @@ export async function updateJobRecord(
   return targetJob;
 }
 
-export async function deleteJobRecord(id: string): Promise<void> {
-  if (!isOwnerAuthenticated()) {
+export function getDeletedJobRecords(): DeletedJobRecord[] {
+  try {
+    const raw = localStorage.getItem(DELETED_JOBS_STORAGE_KEY);
+    let jobs: DeletedJobRecord[] = raw ? JSON.parse(raw) : [];
+    if (!Array.isArray(jobs)) jobs = [];
+    return jobs.sort(
+      (a, b) =>
+        new Date(b.deletedAt || b.createdAt).getTime() -
+        new Date(a.deletedAt || a.createdAt).getTime()
+    );
+  } catch (e) {
+    console.error('Failed to parse deleted jobs from localStorage:', e);
+    return [];
+  }
+}
+
+function saveDeletedJobsCache(jobs: DeletedJobRecord[]): void {
+  try {
+    localStorage.setItem(DELETED_JOBS_STORAGE_KEY, JSON.stringify(jobs));
+  } catch (e) {
+    console.error('Failed to save deleted jobs cache:', e);
+  }
+}
+
+async function persistDeletedJobsToSupabase(
+  jobs: DeletedJobRecord[],
+  dbClient: any = supabase
+): Promise<void> {
+  const { error } = await dbClient
+    .from('app_settings')
+    .upsert({
+      key: DELETED_JOBS_SETTINGS_KEY,
+      value: { jobs },
+      updated_at: new Date().toISOString(),
+    });
+  if (error) {
+    throw new Error(`Supabase deleted_jobs sync failed: ${error.message}`);
+  }
+}
+
+let pendingDeletedJobsSync: Promise<DeletedJobRecord[]> | null = null;
+
+export async function syncDeletedJobsFromSupabase(
+  dbClient: any = supabase
+): Promise<DeletedJobRecord[]> {
+  if (pendingDeletedJobsSync) return pendingDeletedJobsSync;
+
+  pendingDeletedJobsSync = (async () => {
+    try {
+      const { data, error } = await dbClient
+        .from('app_settings')
+        .select('value')
+        .eq('key', DELETED_JOBS_SETTINGS_KEY)
+        .maybeSingle();
+
+      if (error) {
+        console.error('❌ Supabase fetch deleted_jobs error:', error.message);
+        return getDeletedJobRecords();
+      }
+
+      if (data?.value?.jobs && Array.isArray(data.value.jobs)) {
+        const mapped: DeletedJobRecord[] = data.value.jobs
+          .filter((r: any) => r && r.id)
+          .map((r: any) => ({
+            ...mapRowToJobRecord(r),
+            deletedAt: String(r.deletedAt || r.deleted_at || new Date().toISOString()),
+            deletedBy: String(r.deletedBy || r.deleted_by || 'Owner'),
+          }));
+        saveDeletedJobsCache(mapped);
+        return mapped;
+      }
+    } catch (err) {
+      console.error('❌ Supabase sync deleted_jobs exception:', err);
+    }
+    return getDeletedJobRecords();
+  })();
+
+  try {
+    return await pendingDeletedJobsSync;
+  } finally {
+    pendingDeletedJobsSync = null;
+  }
+}
+
+export async function deleteJobRecord(
+  id: string,
+  options?: { dbClient?: any; checkOwner?: () => boolean }
+): Promise<DeletedJobRecord> {
+  const isOwner = options?.checkOwner ? options.checkOwner() : isOwnerAuthenticated();
+  if (!isOwner) {
     throw new Error('Forbidden: Only an authenticated Owner can delete job records.');
   }
 
+  const dbClient = options?.dbClient || supabase;
+  const cleanId = typeof id === 'string' ? id.trim() : '';
+  if (!cleanId) {
+    throw new Error('Invalid vehicle record ID.');
+  }
+
   const allJobs = getAllJobRecords();
-  const target = allJobs.find((j) => j.id === id);
+  const target = allJobs.find((j) => j.id === cleanId);
   if (!target) {
     throw new Error('Record not found.');
   }
 
-  const { data, error } = await supabase
+  const deletedEntry: DeletedJobRecord = {
+    ...target,
+    deletedAt: new Date().toISOString(),
+    deletedBy: 'Owner',
+  };
+
+  // 1. Move to persistent deleted_jobs store FIRST so record is never lost
+  const existingDeleted = await syncDeletedJobsFromSupabase(dbClient);
+  const nextDeleted = [deletedEntry, ...existingDeleted.filter((d) => d.id !== cleanId)];
+  await persistDeletedJobsToSupabase(nextDeleted, dbClient);
+  saveDeletedJobsCache(nextDeleted);
+
+  // 2. Remove from active Supabase jobs table
+  const { data, error } = await dbClient
     .from('jobs')
     .delete()
-    .eq('id', id)
+    .eq('id', cleanId)
     .select('id');
 
-  if (error) {
-    console.error('❌ Supabase delete job error:', error.message);
-    throw new Error(`Unable to delete vehicle record: ${error.message}`);
-  }
-
-  if (!data || data.length !== 1) {
+  if (error || !data || data.length !== 1) {
+    // Roll back deleted_jobs entry if active row could not be deleted
+    await persistDeletedJobsToSupabase(existingDeleted, dbClient).catch(() => {});
+    saveDeletedJobsCache(existingDeleted);
+    if (error) {
+      console.error('❌ Supabase delete job error:', error.message);
+      throw new Error(`Unable to delete vehicle record: ${error.message}`);
+    }
     throw new Error('Unable to delete vehicle record: the selected record was not found or could not be deleted.');
   }
 
-  const jobs = allJobs.filter((j) => j.id !== id);
+  const jobs = allJobs.filter((j) => j.id !== cleanId);
   localStorage.setItem(JOBS_STORAGE_KEY, JSON.stringify(jobs));
   localStorage.setItem(DRAFTS_STORAGE_KEY, JSON.stringify(jobs));
+  return deletedEntry;
 }
 
-export async function restoreJobRecord(job: JobRecord): Promise<void> {
-  if (!isOwnerAuthenticated()) {
+export async function restoreJobRecord(
+  jobOrId: JobRecord | string,
+  options?: { dbClient?: any; checkOwner?: () => boolean }
+): Promise<JobRecord> {
+  const isOwner = options?.checkOwner ? options.checkOwner() : isOwnerAuthenticated();
+  if (!isOwner) {
     throw new Error('Forbidden: Only an authenticated Owner can restore job records.');
   }
 
-  const { data, error } = await supabase
+  const dbClient = options?.dbClient || supabase;
+  const targetId = typeof jobOrId === 'string' ? jobOrId.trim() : String(jobOrId?.id || '').trim();
+  if (!targetId) {
+    throw new Error('Invalid vehicle record ID.');
+  }
+
+  const deletedList = await syncDeletedJobsFromSupabase(dbClient);
+  const deletedMatch = deletedList.find((d) => d.id === targetId);
+  const activeJobs = getAllJobRecords();
+  const activeMatch = activeJobs.find((j) => j.id === targetId);
+
+  // Idempotent guard: if already restored to active list and not in deleted list, return cleanly without duplicating
+  if (activeMatch && !deletedMatch) {
+    return activeMatch;
+  }
+
+  const sourceRecord: JobRecord | undefined = deletedMatch
+    ? {
+        id: deletedMatch.id,
+        vehicleNumber: deletedMatch.vehicleNumber,
+        customerName: deletedMatch.customerName,
+        phoneNumber: deletedMatch.phoneNumber,
+        vehicleName: deletedMatch.vehicleName,
+        location: deletedMatch.location,
+        description: deletedMatch.description,
+        services: deletedMatch.services,
+        service: deletedMatch.service,
+        price: deletedMatch.price,
+        discount: deletedMatch.discount,
+        email: deletedMatch.email,
+        address: deletedMatch.address,
+        billNo: deletedMatch.billNo,
+        status: deletedMatch.status,
+        createdBy: deletedMatch.createdBy,
+        createdById: deletedMatch.createdById,
+        createdAt: deletedMatch.createdAt,
+      }
+    : typeof jobOrId === 'object' && jobOrId?.id
+    ? jobOrId
+    : undefined;
+
+  if (!sourceRecord) {
+    throw new Error('Deleted vehicle record not found.');
+  }
+
+  let row = mapJobRecordToRow(sourceRecord);
+  let { data, error } = await dbClient
     .from('jobs')
-    .insert([mapJobRecordToRow(job)])
+    .upsert([row], { onConflict: 'id' })
     .select('id')
     .single();
+
+  if (error && error.message && error.message.toLowerCase().includes('description')) {
+    const { description, ...rowWithoutDesc } = row;
+    const fallback = await dbClient
+      .from('jobs')
+      .upsert([rowWithoutDesc], { onConflict: 'id' })
+      .select('id')
+      .single();
+    data = fallback.data;
+    error = fallback.error;
+  }
 
   if (error) {
     console.error('❌ Supabase restore job error:', error.message);
@@ -295,9 +485,19 @@ export async function restoreJobRecord(job: JobRecord): Promise<void> {
     throw new Error('Unable to restore vehicle record.');
   }
 
-  const jobs = [job, ...getAllJobRecords().filter((existingJob) => existingJob.id !== job.id)];
-  localStorage.setItem(JOBS_STORAGE_KEY, JSON.stringify(jobs));
-  localStorage.setItem(DRAFTS_STORAGE_KEY, JSON.stringify(jobs));
+  // Remove from persistent deleted_jobs store
+  const remainingDeleted = deletedList.filter((d) => d.id !== targetId);
+  await persistDeletedJobsToSupabase(remainingDeleted, dbClient);
+  saveDeletedJobsCache(remainingDeleted);
+
+  // Restore into active local cache without duplicating
+  const nextActive = [sourceRecord, ...activeJobs.filter((existingJob) => existingJob.id !== targetId)].sort(
+    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+  );
+  localStorage.setItem(JOBS_STORAGE_KEY, JSON.stringify(nextActive));
+  localStorage.setItem(DRAFTS_STORAGE_KEY, JSON.stringify(nextActive));
+
+  return sourceRecord;
 }
 
 /**

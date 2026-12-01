@@ -1,9 +1,19 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { MoreVertical, X, Car, Search, ChevronDown, Download, User, Trash2, Megaphone } from 'lucide-react';
+import { MoreVertical, X, Car, Search, ChevronDown, Download, User, Trash2, Megaphone, RotateCcw } from 'lucide-react';
 import { NavigationDrawer } from './NavigationDrawer';
 import { Header } from './Header';
-import { getAllJobRecords, syncJobsFromSupabase, formatNumericDateIST, deleteJobRecord, restoreJobRecord, type JobRecord } from '../utils/draftStorage';
+import {
+  getAllJobRecords,
+  syncJobsFromSupabase,
+  getDeletedJobRecords,
+  syncDeletedJobsFromSupabase,
+  formatNumericDateIST,
+  deleteJobRecord,
+  restoreJobRecord,
+  type JobRecord,
+  type DeletedJobRecord,
+} from '../utils/draftStorage';
 import { exportJobsToExcel } from '../utils/excelExport';
 import { InvoiceModal } from './InvoiceModal';
 import { WhatsAppSettingsModal } from './WhatsAppSettingsModal';
@@ -43,6 +53,9 @@ export const TotalVehicles: React.FC<TotalVehiclesProps> = ({
   const [drawerOpen, setDrawerOpen] = useState(false);
 
   const [allRecords, setAllRecords] = useState<JobRecord[]>([]);
+  const [deletedRecords, setDeletedRecords] = useState<DeletedJobRecord[]>([]);
+  const [viewMode, setViewMode] = useState<'active' | 'deleted'>('active');
+  const [restoringId, setRestoringId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedMonth, setSelectedMonth] = useState<string>('all');
   const [selectedYear, setSelectedYear] = useState<string>('all');
@@ -59,7 +72,7 @@ export const TotalVehicles: React.FC<TotalVehiclesProps> = ({
 
   const menuRef = useRef<HTMLDivElement>(null);
 
-  
+
   const handleDeleteRecord = async () => {
     if (!selectedDeleteRecord || mode !== 'owner') return;
 
@@ -73,14 +86,14 @@ export const TotalVehicles: React.FC<TotalVehiclesProps> = ({
       notify({
         type: 'success',
         title: 'Vehicle Record Deleted',
-        message: 'The vehicle record has been permanently deleted.',
+        message: 'The vehicle record has been moved to Deleted Vehicles.',
         duration: 6000,
         actionLabel: 'Undo',
         onAction: () => { void handleUndoDelete(deletedRecord); },
       });
     } catch (err: any) {
-      setDeleteError('The vehicle record could not be deleted.');
-      notify({ type: 'error', title: 'Delete Failed', message: 'The vehicle record could not be deleted.' });
+      setDeleteError(err?.message || 'The vehicle record could not be deleted.');
+      notify({ type: 'error', title: 'Delete Failed', message: err?.message || 'The vehicle record could not be deleted.' });
     } finally {
       setDeleteLoading(false);
     }
@@ -91,18 +104,44 @@ export const TotalVehicles: React.FC<TotalVehiclesProps> = ({
       await restoreJobRecord(deletedRecord);
       reloadRecords();
       notify({ type: 'success', title: 'Vehicle Record Restored', message: 'The vehicle record is back in Total Vehicles.' });
-    } catch {
-      notify({ type: 'error', title: 'Restore Failed', message: 'The vehicle record could not be restored.' });
+    } catch (err: any) {
+      notify({ type: 'error', title: 'Restore Failed', message: err?.message || 'The vehicle record could not be restored.' });
+    }
+  };
+
+  const handleRestoreDeletedRecord = async (record: DeletedJobRecord) => {
+    if (mode !== 'owner' || restoringId === record.id) return;
+    setRestoringId(record.id);
+    try {
+      await restoreJobRecord(record.id);
+      reloadRecords();
+      notify({
+        type: 'success',
+        title: 'Vehicle Record Restored',
+        message: `${record.vehicleNumber} is back in active vehicles.`,
+      });
+    } catch (err: any) {
+      notify({
+        type: 'error',
+        title: 'Restore Failed',
+        message: err?.message || 'The vehicle record could not be restored.',
+      });
+    } finally {
+      setRestoringId(null);
     }
   };
 
   const reloadRecords = () => {
     setAllRecords(getAllJobRecords());
+    setDeletedRecords(getDeletedJobRecords());
   };
 
   useEffect(() => {
     reloadRecords();
     syncJobsFromSupabase().then(() => {
+      reloadRecords();
+    });
+    syncDeletedJobsFromSupabase().then(() => {
       reloadRecords();
     });
   }, []);
@@ -223,7 +262,14 @@ export const TotalVehicles: React.FC<TotalVehiclesProps> = ({
       fileLabel += `_Filtered`;
     }
 
-    exportJobsToExcel(filteredRecords, fileLabel);
+    const exported = exportJobsToExcel(filteredRecords, fileLabel);
+    if (!exported) {
+      notify({
+        type: 'warning',
+        title: 'Nothing to Export',
+        message: 'No vehicle records available to export.',
+      });
+    }
   };
 
   return (
@@ -255,12 +301,31 @@ export const TotalVehicles: React.FC<TotalVehiclesProps> = ({
               All registered vehicle wash records
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
             <div className="text-xs font-bold text-slate-900 dark:text-white bg-white dark:bg-[#121212] border border-slate-200 dark:border-[#262626] px-3 py-1.5 rounded-lg">
-              Total: {filteredRecords.length} / {allRecords.length}
+              {viewMode === 'deleted'
+                ? `Deleted: ${deletedRecords.length}`
+                : `Total: ${filteredRecords.length} / ${allRecords.length}`}
             </div>
             {mode === 'owner' && (
               <>
+                <button
+                  type="button"
+                  onClick={() => setViewMode((prev) => (prev === 'active' ? 'deleted' : 'active'))}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all shadow-xs cursor-pointer min-h-[34px] border ${
+                    viewMode === 'deleted'
+                      ? 'bg-amber-500 text-black border-amber-500'
+                      : 'bg-white dark:bg-[#121212] text-slate-800 dark:text-neutral-200 border-slate-200 dark:border-[#262626] hover:bg-slate-50 dark:hover:bg-[#1A1A1A]'
+                  }`}
+                  title="View and restore deleted vehicle records"
+                >
+                  <RotateCcw size={14} />
+                  <span>
+                    {viewMode === 'deleted'
+                      ? `Back to Active (${allRecords.length})`
+                      : `Deleted (${deletedRecords.length})`}
+                  </span>
+                </button>
                 <button
                   onClick={() => {
                     setPromotionalTargetRecord(null);
@@ -287,8 +352,69 @@ export const TotalVehicles: React.FC<TotalVehiclesProps> = ({
           </div>
         </div>
 
-        {/* SEARCH AND FILTERS CONTROLS */}
-        <div className="bg-white dark:bg-[#0A0A0A] border border-slate-200 dark:border-[#1F1F1F] rounded-2xl p-4 sm:p-5 mb-6 shadow-xs space-y-4 transition-colors">
+        {mode === 'owner' && viewMode === 'deleted' ? (
+          <div className="bg-white dark:bg-[#0A0A0A] border border-slate-200 dark:border-[#1F1F1F] rounded-2xl shadow-xs overflow-hidden">
+            <div className="px-4 py-3 bg-slate-50 dark:bg-[#121212] border-b border-slate-200 dark:border-[#1F1F1F] flex items-center justify-between">
+              <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-900 dark:text-white">
+                Deleted Vehicles
+              </h3>
+              <span className="text-[11px] font-bold text-slate-500 dark:text-neutral-400">
+                {deletedRecords.length} {deletedRecords.length === 1 ? 'record' : 'records'}
+              </span>
+            </div>
+
+            {deletedRecords.length === 0 ? (
+              <div className="p-8 text-center">
+                <p className="text-sm font-medium text-slate-500 dark:text-neutral-400">
+                  No deleted vehicle records.
+                </p>
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-200 dark:divide-[#1F1F1F]">
+                {deletedRecords.map((item) => (
+                  <div
+                    key={item.id}
+                    className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/70 dark:hover:bg-[#121212]/70 transition-colors"
+                  >
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-sm font-black text-slate-900 dark:text-white tracking-wide">
+                          {item.vehicleNumber}
+                        </span>
+                        {item.vehicleName && (
+                          <span className="text-xs font-semibold text-slate-600 dark:text-neutral-300">
+                            ({item.vehicleName})
+                          </span>
+                        )}
+                        <span className="text-xs font-extrabold text-emerald-700 dark:text-emerald-400">
+                          ₹{item.price || '0'}
+                        </span>
+                      </div>
+                      <p className="text-xs font-semibold text-slate-700 dark:text-neutral-300">
+                        {item.customerName} {item.phoneNumber ? `· ${item.phoneNumber}` : ''}
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-neutral-400">
+                        {formatServices(item.services || item.service)} · Deleted {formatDate(item.deletedAt)}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={restoringId === item.id}
+                      onClick={() => handleRestoreDeletedRecord(item)}
+                      className="px-4 min-h-[38px] rounded-xl bg-slate-900 dark:bg-white text-white dark:text-black text-xs font-extrabold uppercase tracking-wider flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
+                    >
+                      <RotateCcw size={14} />
+                      <span>{restoringId === item.id ? 'Restoring...' : 'Restore'}</span>
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        ) : (
+          <>
+            {/* SEARCH AND FILTERS CONTROLS */}
+            <div className="bg-white dark:bg-[#0A0A0A] border border-slate-200 dark:border-[#1F1F1F] rounded-2xl p-4 sm:p-5 mb-6 shadow-xs space-y-4 transition-colors">
           {/* SEARCH BAR */}
           <div className="relative">
             <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400 dark:text-neutral-500">
@@ -426,7 +552,7 @@ export const TotalVehicles: React.FC<TotalVehiclesProps> = ({
                   {filteredRecords.map((item, index) => {
                     const isLastRow = index === filteredRecords.length - 1 && filteredRecords.length > 1;
                     return (
-                      <tr 
+                      <tr
                         key={item.id}
                         className="hover:bg-slate-50/80 dark:hover:bg-[#141414] transition-colors relative"
                       >
@@ -487,9 +613,8 @@ export const TotalVehicles: React.FC<TotalVehiclesProps> = ({
                             {activeMenuId === item.id && (
                               <div
                                 ref={menuRef}
-                                className={`absolute right-0 ${
-                                  isLastRow ? 'bottom-full mb-1' : 'top-full mt-1'
-                                } z-50 w-40 sm:w-44 bg-white dark:bg-[#121212] border border-slate-200 dark:border-[#262626] rounded-xl shadow-2xl p-1 text-left animate-fade-in transition-colors`}
+                                className={`absolute right-0 ${isLastRow ? 'bottom-full mb-1' : 'top-full mt-1'
+                                  } z-50 w-40 sm:w-44 bg-white dark:bg-[#121212] border border-slate-200 dark:border-[#262626] rounded-xl shadow-2xl p-1 text-left animate-fade-in transition-colors`}
                               >
                                 <button
                                   onClick={async () => {
@@ -571,20 +696,20 @@ export const TotalVehicles: React.FC<TotalVehiclesProps> = ({
                                   EDIT
                                 </button>
 
-                                                                  {mode === 'owner' && (
-                                    <button
-                                      onClick={() => {
-                                        setActiveMenuId(null);
-                                        setDeleteError(null);
-                                        setSelectedDeleteRecord(item);
-                                      }}
-                                      className="w-full h-8 px-2.5 rounded-lg text-[11px] font-bold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 flex items-center justify-start gap-2 tracking-wider uppercase transition-colors cursor-pointer whitespace-nowrap"
-                                    >
-                                      <Trash2 size={13} />
-                                      DELETE
-                                    </button>
-                                  )}
+                                {mode === 'owner' && (
                                   <button
+                                    onClick={() => {
+                                      setActiveMenuId(null);
+                                      setDeleteError(null);
+                                      setSelectedDeleteRecord(item);
+                                    }}
+                                    className="w-full h-8 px-2.5 rounded-lg text-[11px] font-bold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 flex items-center justify-start gap-2 tracking-wider uppercase transition-colors cursor-pointer whitespace-nowrap"
+                                  >
+                                    <Trash2 size={13} />
+                                    DELETE
+                                  </button>
+                                )}
+                                <button
                                   onClick={() => setActiveMenuId(null)}
                                   className="w-full h-8 px-2.5 rounded-lg text-[11px] font-bold text-slate-500 dark:text-neutral-400 hover:bg-slate-100 dark:hover:bg-[#1C1C1C] flex items-center justify-start tracking-wider uppercase transition-colors cursor-pointer whitespace-nowrap"
                                 >
@@ -602,12 +727,14 @@ export const TotalVehicles: React.FC<TotalVehiclesProps> = ({
             </div>
           </div>
         )}
+          </>
+        )}
       </main>
 
       {/* VEHICLE DETAILS MODAL */}
       {selectedVehicleDetails && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          <div 
+          <div
             className="fixed inset-0 bg-black/60 backdrop-blur-xs"
             onClick={() => setSelectedVehicleDetails(null)}
           />
@@ -714,7 +841,7 @@ export const TotalVehicles: React.FC<TotalVehiclesProps> = ({
         />
       )}
 
-      
+
       {selectedDeleteRecord && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="delete-vehicle-title">
           <div
@@ -728,7 +855,7 @@ export const TotalVehicles: React.FC<TotalVehiclesProps> = ({
               Delete Vehicle Record?
             </h3>
             <p className="mt-3 text-sm text-slate-700 dark:text-neutral-200">
-              This will permanently delete this job record and its associated vehicle visit data.
+              This will move this vehicle record into Deleted Vehicles. You can restore it anytime from Deleted Vehicles.
             </p>
 
             {deleteError && (
@@ -759,7 +886,7 @@ export const TotalVehicles: React.FC<TotalVehiclesProps> = ({
         </div>
       )}
 
-        {/* LINKED WHATSAPP DEVICE MODAL */}
+      {/* LINKED WHATSAPP DEVICE MODAL */}
       <WhatsAppSettingsModal
         isOpen={showWhatsAppSettingsModal}
         onClose={() => setShowWhatsAppSettingsModal(false)}

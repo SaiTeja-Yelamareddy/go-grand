@@ -1,5 +1,199 @@
-import React, { createContext, useCallback, useContext, useMemo, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, AlertTriangle, CheckCircle2, Info, LoaderCircle, ServerOff, WifiOff, X } from 'lucide-react';
+
+// ---------------------------------------------------------------------------
+// SwipeToDismiss — wraps a single notification card (swipe up / left / right)
+// ---------------------------------------------------------------------------
+interface SwipeToDismissProps {
+  id: string;
+  dismissible: boolean;
+  onDismiss: (id: string) => void;
+  children: React.ReactNode;
+}
+
+const SWIPE_HORIZONTAL_THRESHOLD_PX = 72;
+const SWIPE_HORIZONTAL_VELOCITY = 0.3; // px/ms
+const SWIPE_UP_THRESHOLD_PX = 48;
+const SWIPE_UP_VELOCITY = 0.25; // px/ms
+const GESTURE_LOCK_PX = 8;
+
+const SwipeToDismiss: React.FC<SwipeToDismissProps> = ({ id, dismissible, onDismiss, children }) => {
+  const startXRef = useRef<number | null>(null);
+  const startYRef = useRef<number | null>(null);
+  const startTimeRef = useRef<number>(0);
+  const exitedRef = useRef<boolean>(false);
+  const exitTimerRef = useRef<number | null>(null);
+  const [dragOffset, setDragOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [isDragging, setIsDragging] = useState(false);
+  const gestureLockedRef = useRef<'horizontal' | 'up' | 'vertical-scroll' | null>(null);
+  const [exiting, setExiting] = useState<'left' | 'right' | 'up' | null>(null);
+
+  const prefersReducedMotion =
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  useEffect(() => {
+    return () => {
+      if (exitTimerRef.current !== null) {
+        window.clearTimeout(exitTimerRef.current);
+      }
+    };
+  }, []);
+
+  const triggerExit = useCallback(
+    (direction: 'left' | 'right' | 'up') => {
+      if (exitedRef.current) return;
+      exitedRef.current = true;
+      if (prefersReducedMotion) {
+        onDismiss(id);
+        return;
+      }
+      setExiting(direction);
+      exitTimerRef.current = window.setTimeout(() => {
+        exitTimerRef.current = null;
+        onDismiss(id);
+      }, 240);
+    },
+    [id, onDismiss, prefersReducedMotion]
+  );
+
+  const handlePointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (!dismissible || exitedRef.current) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('button, a, input, select, textarea')) return;
+
+      startXRef.current = e.clientX;
+      startYRef.current = e.clientY;
+      startTimeRef.current = Date.now();
+      gestureLockedRef.current = null;
+      setIsDragging(true);
+      try {
+        (e.currentTarget as HTMLDivElement).setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore if pointer capture is unsupported
+      }
+    },
+    [dismissible]
+  );
+
+  const handlePointerMove = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (!isDragging || exitedRef.current || startXRef.current === null || startYRef.current === null) return;
+
+      const dx = e.clientX - startXRef.current;
+      const dy = e.clientY - startYRef.current;
+
+      if (gestureLockedRef.current === null && (Math.abs(dx) > GESTURE_LOCK_PX || Math.abs(dy) > GESTURE_LOCK_PX)) {
+        if (Math.abs(dx) >= Math.abs(dy)) {
+          gestureLockedRef.current = 'horizontal';
+        } else if (dy < 0) {
+          gestureLockedRef.current = 'up';
+        } else {
+          // Downward touch drag allows normal page scrolling without accidental dismissal
+          gestureLockedRef.current = 'vertical-scroll';
+        }
+      }
+
+      if (gestureLockedRef.current === 'horizontal') {
+        setDragOffset({ x: dx, y: 0 });
+        e.preventDefault();
+      } else if (gestureLockedRef.current === 'up') {
+        // Only follow upward motion cleanly
+        setDragOffset({ x: 0, y: Math.min(0, dy) });
+        e.preventDefault();
+      }
+    },
+    [isDragging]
+  );
+
+  const handlePointerUp = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (!isDragging) return;
+      setIsDragging(false);
+
+      if (startXRef.current === null || startYRef.current === null) {
+        setDragOffset({ x: 0, y: 0 });
+        return;
+      }
+
+      const dx = e.clientX - startXRef.current;
+      const dy = e.clientY - startYRef.current;
+      const dt = Math.max(1, Date.now() - startTimeRef.current);
+      const locked = gestureLockedRef.current;
+
+      startXRef.current = null;
+      startYRef.current = null;
+      gestureLockedRef.current = null;
+
+      if (locked === 'horizontal' && dismissible) {
+        const vx = Math.abs(dx) / dt;
+        if (Math.abs(dx) >= SWIPE_HORIZONTAL_THRESHOLD_PX || vx >= SWIPE_HORIZONTAL_VELOCITY) {
+          triggerExit(dx < 0 ? 'left' : 'right');
+          return;
+        }
+      } else if (locked === 'up' && dismissible) {
+        const vy = Math.abs(dy) / dt;
+        if (dy <= -SWIPE_UP_THRESHOLD_PX || (dy < -16 && vy >= SWIPE_UP_VELOCITY)) {
+          triggerExit('up');
+          return;
+        }
+      }
+
+      setDragOffset({ x: 0, y: 0 });
+    },
+    [isDragging, dismissible, triggerExit]
+  );
+
+  const handlePointerCancel = useCallback(() => {
+    setIsDragging(false);
+    setDragOffset({ x: 0, y: 0 });
+    startXRef.current = null;
+    startYRef.current = null;
+    gestureLockedRef.current = null;
+  }, []);
+
+  let exitStyle: React.CSSProperties = {};
+  if (exiting === 'left') {
+    exitStyle = { transform: 'translateX(-110%)', opacity: 0, transition: 'transform 240ms ease, opacity 200ms ease' };
+  } else if (exiting === 'right') {
+    exitStyle = { transform: 'translateX(110%)', opacity: 0, transition: 'transform 240ms ease, opacity 200ms ease' };
+  } else if (exiting === 'up') {
+    exitStyle = { transform: 'translateY(-110%)', opacity: 0, transition: 'transform 220ms ease, opacity 180ms ease' };
+  }
+
+  const activeSwipe = isDragging && (gestureLockedRef.current === 'horizontal' || gestureLockedRef.current === 'up');
+  const dragDistance = gestureLockedRef.current === 'up' ? Math.abs(dragOffset.y) : Math.abs(dragOffset.x);
+  const dragStyle: React.CSSProperties = activeSwipe
+    ? {
+        transform: `translate3d(${dragOffset.x}px, ${dragOffset.y}px, 0)`,
+        opacity: Math.max(0.35, 1 - dragDistance / 180),
+        transition: 'none',
+        cursor: 'grabbing',
+        userSelect: 'none',
+        touchAction: 'none',
+      }
+    : {
+        transform: 'translate3d(0, 0, 0)',
+        transition: prefersReducedMotion ? 'none' : 'transform 180ms ease, opacity 180ms ease',
+        touchAction: 'pan-y',
+      };
+
+  const combinedStyle: React.CSSProperties = exiting ? exitStyle : dragStyle;
+
+  return (
+    <div
+      style={combinedStyle}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerCancel}
+    >
+      {children}
+    </div>
+  );
+};
 
 export type NotificationType =
   | 'success'
@@ -48,10 +242,19 @@ export interface WhatsAppNotificationOverrides {
   duration?: number;
 }
 
+export interface ConfirmOptions {
+  title: string;
+  message: string;
+  confirmText?: string;
+  cancelText?: string;
+  variant?: 'danger' | 'warning' | 'info';
+}
+
 interface NotificationContextValue {
   notify: (options: NotificationOptions) => string;
   update: (id: string, options: Partial<NotificationOptions>) => void;
   dismiss: (id: string) => void;
+  confirm: (options: ConfirmOptions) => Promise<boolean>;
   notifyWhatsAppState: (
     state: WhatsAppNotificationState,
     existingId?: string,
@@ -145,13 +348,28 @@ const isTerminalState = (type?: NotificationType) =>
   type === 'whatsapp-unconfirmed' ||
   type === 'whatsapp-server-error';
 
+const MAX_DISMISSED_IDS = 200;
+
 export const NotificationProvider: React.FC<React.PropsWithChildren> = ({ children }) => {
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const timersRef = useRef<Map<string, number>>(new Map());
   const dismissedIdsRef = useRef<Set<string>>(new Set());
 
+  useEffect(() => {
+    return () => {
+      for (const timer of timersRef.current.values()) {
+        window.clearTimeout(timer);
+      }
+      timersRef.current.clear();
+    };
+  }, []);
+
   const dismiss = useCallback((id: string) => {
     dismissedIdsRef.current.add(id);
+    if (dismissedIdsRef.current.size > MAX_DISMISSED_IDS) {
+      const oldest = dismissedIdsRef.current.values().next().value;
+      if (oldest !== undefined) dismissedIdsRef.current.delete(oldest);
+    }
     const existingTimer = timersRef.current.get(id);
     if (existingTimer) {
       window.clearTimeout(existingTimer);
@@ -228,6 +446,9 @@ export const NotificationProvider: React.FC<React.PropsWithChildren> = ({ childr
   const notify = useCallback(
     (options: NotificationOptions): string => {
       const id = options.id || `notif_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+      if (options.id && dismissedIdsRef.current.has(id)) {
+        return id;
+      }
 
       setNotifications((current) => {
         const existingIdx = current.findIndex((n) => n.id === id);
@@ -311,7 +532,7 @@ export const NotificationProvider: React.FC<React.PropsWithChildren> = ({ childr
             title: customOverrides?.title || 'Sending WhatsApp Message',
             message: customMessage || 'Sending your message. Please wait...',
             duration: customOverrides?.duration !== undefined ? customOverrides.duration : 0,
-            dismissible: false,
+            dismissible: true,
             actionLabel: customOverrides?.actionLabel,
             onAction: customOverrides?.onAction,
           });
@@ -378,9 +599,41 @@ export const NotificationProvider: React.FC<React.PropsWithChildren> = ({ childr
     [notify, update]
   );
 
+  const [confirmState, setConfirmState] = useState<{
+    options: ConfirmOptions;
+    resolve: (result: boolean) => void;
+  } | null>(null);
+
+  const confirm = useCallback((options: ConfirmOptions) => {
+    return new Promise<boolean>((resolve) => {
+      setConfirmState({ options, resolve });
+    });
+  }, []);
+
+  const handleConfirmClose = useCallback(
+    (result: boolean) => {
+      setConfirmState((prev) => {
+        if (prev) prev.resolve(result);
+        return null;
+      });
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (!confirmState) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        handleConfirmClose(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [confirmState, handleConfirmClose]);
+
   const value = useMemo(
-    () => ({ notify, update, dismiss, notifyWhatsAppState }),
-    [dismiss, notify, update, notifyWhatsAppState]
+    () => ({ notify, update, dismiss, confirm, notifyWhatsAppState }),
+    [dismiss, notify, update, confirm, notifyWhatsAppState]
   );
 
   return (
@@ -401,55 +654,133 @@ export const NotificationProvider: React.FC<React.PropsWithChildren> = ({ childr
             notification.type === 'whatsapp-server-error';
 
           return (
-            <div
+            <SwipeToDismiss
               key={notification.id}
-              role={isErrorLike ? 'alert' : 'status'}
-              className={`pointer-events-auto flex items-start gap-3 rounded-2xl border ${config.border} border-l-4 bg-white/95 dark:bg-[#121212]/95 backdrop-blur-md px-4 py-3.5 text-slate-900 dark:text-white shadow-xl shadow-slate-900/10 dark:shadow-black/50 border-slate-200/90 dark:border-white/10 transition-all duration-200 animate-in fade-in slide-in-from-top-2`}
+              id={notification.id}
+              dismissible={notification.dismissible ?? true}
+              onDismiss={dismiss}
             >
               <div
-                className={`mt-0.5 shrink-0 w-8 h-8 rounded-xl flex items-center justify-center ${config.iconBg}`}
+                role={isErrorLike ? 'alert' : 'status'}
+                className={`pointer-events-auto flex items-start gap-3 rounded-2xl border ${config.border} border-l-4 bg-white/95 dark:bg-[#121212]/95 backdrop-blur-md px-4 py-3.5 text-slate-900 dark:text-white shadow-xl shadow-slate-900/10 dark:shadow-black/50 border-slate-200/90 dark:border-white/10 transition-all duration-200 animate-in fade-in slide-in-from-top-2`}
               >
-                {config.icon}
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center justify-between gap-2">
-                  <p className={`text-xs sm:text-sm font-bold leading-tight ${config.titleColor}`}>
-                    {notification.title}
-                  </p>
-                  <span className="text-[10px] text-slate-400 dark:text-neutral-500 font-medium shrink-0">
-                    Just now
-                  </span>
+                <div
+                  className={`mt-0.5 shrink-0 w-8 h-8 rounded-xl flex items-center justify-center ${config.iconBg}`}
+                >
+                  {config.icon}
                 </div>
-                <p className="mt-1 text-[11px] sm:text-xs leading-relaxed text-slate-600 dark:text-neutral-300 break-words font-normal">
-                  {notification.message}
-                </p>
-                {notification.actionLabel && notification.onAction && (
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className={`text-xs sm:text-sm font-bold leading-tight ${config.titleColor}`}>
+                      {notification.title}
+                    </p>
+                    <span className="text-[10px] text-slate-400 dark:text-neutral-500 font-medium shrink-0">
+                      Just now
+                    </span>
+                  </div>
+                  <p className="mt-1 text-[11px] sm:text-xs leading-relaxed text-slate-600 dark:text-neutral-300 break-words font-normal">
+                    {notification.message}
+                  </p>
+                  {notification.actionLabel && notification.onAction && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        notification.onAction?.();
+                        dismiss(notification.id);
+                      }}
+                      className="mt-2 inline-flex items-center rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-white/10 dark:hover:bg-white/20 px-2.5 py-1 text-[11px] font-bold text-slate-800 dark:text-white transition-colors cursor-pointer"
+                    >
+                      {notification.actionLabel}
+                    </button>
+                  )}
+                </div>
+                {notification.dismissible && (
                   <button
                     type="button"
-                    onClick={() => {
-                      notification.onAction?.();
-                      dismiss(notification.id);
-                    }}
-                    className="mt-2 inline-flex items-center rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-white/10 dark:hover:bg-white/20 px-2.5 py-1 text-[11px] font-bold text-slate-800 dark:text-white transition-colors cursor-pointer"
+                    onClick={() => dismiss(notification.id)}
+                    className="shrink-0 -mr-1 -mt-1 rounded-lg p-1 text-slate-400 hover:text-slate-700 dark:text-neutral-500 dark:hover:text-neutral-200 hover:bg-slate-100 dark:hover:bg-white/10 transition-colors cursor-pointer"
+                    aria-label="Dismiss notification"
                   >
-                    {notification.actionLabel}
+                    <X size={15} />
                   </button>
                 )}
               </div>
-              {notification.dismissible && (
-                <button
-                  type="button"
-                  onClick={() => dismiss(notification.id)}
-                  className="shrink-0 -mr-1 -mt-1 rounded-lg p-1 text-slate-400 hover:text-slate-700 dark:text-neutral-500 dark:hover:text-neutral-200 hover:bg-slate-100 dark:hover:bg-white/10 transition-colors cursor-pointer"
-                  aria-label="Dismiss notification"
-                >
-                  <X size={15} />
-                </button>
-              )}
-            </div>
+            </SwipeToDismiss>
           );
         })}
       </div>
+
+      {/* App-styled Confirmation Dialog (replaces browser window.confirm) */}
+      {confirmState && (
+        <div
+          className="fixed inset-0 z-[260] flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs"
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="app-confirm-title"
+          aria-describedby="app-confirm-message"
+          onClick={() => handleConfirmClose(false)}
+        >
+          <div
+            className="w-full max-w-sm bg-white dark:bg-[#0A0A0A] border border-slate-200 dark:border-[#1F1F1F] rounded-2xl shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-5 flex items-start gap-3.5">
+              <div
+                className={`shrink-0 w-10 h-10 rounded-xl flex items-center justify-center ${
+                  confirmState.options.variant === 'warning'
+                    ? 'bg-amber-100 text-amber-600 dark:bg-amber-950/70 dark:text-amber-400'
+                    : confirmState.options.variant === 'info'
+                    ? 'bg-blue-100 text-blue-600 dark:bg-blue-950/70 dark:text-blue-400'
+                    : 'bg-rose-100 text-rose-600 dark:bg-rose-950/70 dark:text-rose-400'
+                }`}
+              >
+                {confirmState.options.variant === 'info' ? (
+                  <Info size={20} />
+                ) : (
+                  <AlertTriangle size={20} />
+                )}
+              </div>
+              <div className="min-w-0 flex-1">
+                <h3
+                  id="app-confirm-title"
+                  className="text-sm font-black text-slate-900 dark:text-white tracking-tight"
+                >
+                  {confirmState.options.title}
+                </h3>
+                <p
+                  id="app-confirm-message"
+                  className="mt-1 text-xs font-medium leading-relaxed text-slate-600 dark:text-neutral-300 break-words"
+                >
+                  {confirmState.options.message}
+                </p>
+              </div>
+            </div>
+            <div className="px-5 py-3.5 bg-slate-50 dark:bg-[#121212] border-t border-slate-200 dark:border-[#1F1F1F] flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => handleConfirmClose(false)}
+                className="px-4 min-h-[38px] rounded-xl border border-slate-300 dark:border-[#262626] bg-white dark:bg-[#1A1A1A] text-xs font-bold text-slate-700 dark:text-neutral-300 hover:bg-slate-100 dark:hover:bg-[#242424] cursor-pointer transition-colors"
+              >
+                {confirmState.options.cancelText || 'Cancel'}
+              </button>
+              <button
+                type="button"
+                autoFocus
+                onClick={() => handleConfirmClose(true)}
+                className={`px-4 min-h-[38px] rounded-xl text-xs font-extrabold uppercase tracking-wider cursor-pointer transition-colors ${
+                  confirmState.options.variant === 'info'
+                    ? 'bg-slate-900 dark:bg-white text-white dark:text-black hover:opacity-90'
+                    : confirmState.options.variant === 'warning'
+                    ? 'bg-amber-600 hover:bg-amber-700 text-white'
+                    : 'bg-rose-600 hover:bg-rose-700 text-white'
+                }`}
+              >
+                {confirmState.options.confirmText || 'Confirm'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </NotificationContext.Provider>
   );
 };

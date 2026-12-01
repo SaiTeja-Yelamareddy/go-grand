@@ -1,7 +1,5 @@
 import React from 'react';
 import { ArrowLeft } from 'lucide-react';
-import { getCurrentStaff } from '../config/authConfig';
-import { ThemeToggle } from './ThemeToggle';
 
 export interface HeaderProps {
   /** Mode: 'owner' or 'staff' */
@@ -36,18 +34,14 @@ export interface HeaderProps {
 }
 
 export const Header: React.FC<HeaderProps> = ({
-  mode = 'owner',
   onToggleDrawer,
   title = 'GO GRAND',
   subtitle = 'CAR WASH & DETAILING',
   showLogo = true,
   onBack,
   rightSlot,
-  showRoleBadge = false,
-  showThemeToggle = false,
   className = '',
 }) => {
-  const currentStaff = getCurrentStaff();
 
   return (
     <header
@@ -81,7 +75,7 @@ export const Header: React.FC<HeaderProps> = ({
             <img
               src="/logo.png"
               alt="GO GRAND"
-              className="h-9 sm:h-11 object-contain rounded-lg shadow-2xs shrink-0"
+              className="h-16 sm:h-20 object-contain rounded-lg shadow-2xs shrink-0"
             />
           </button>
         )}
@@ -90,48 +84,32 @@ export const Header: React.FC<HeaderProps> = ({
       {/* CENTER: GO GRAND NAME & SUBTITLE */}
       <div className="flex flex-col items-center justify-center text-center min-w-0 px-2 select-none">
         <h1
-          className="font-extrabold text-[17px] sm:text-[22px] leading-tight text-slate-950 dark:text-white uppercase whitespace-nowrap"
+          className="font-extrabold text-[13px] sm:text-[19px] leading-tight text-slate-950 dark:text-white uppercase whitespace-nowrap"
           style={{
             fontFamily: "'Poppins', sans-serif",
             fontWeight: 800,
-            letterSpacing: '0.22em',
-            paddingLeft: '0.22em',
+            letterSpacing: '0.16em',
+            paddingLeft: '0.16em',
           }}
         >
           {title}
         </h1>
         <p
-          className="text-[9.5px] sm:text-[11.5px] font-semibold text-slate-950 dark:text-neutral-200 uppercase leading-none mt-1 sm:mt-1.5 whitespace-nowrap"
+          className="font-extrabold text-[13px] sm:text-[19px] leading-tight text-slate-950 dark:text-neutral-200 uppercase mt-0.5 sm:mt-1 whitespace-nowrap"
           style={{
             fontFamily: "'Poppins', sans-serif",
-            fontWeight: 600,
-            letterSpacing: '0.3em',
-            paddingLeft: '0.3em',
+            fontWeight: 800,
+            letterSpacing: '0.16em',
+            paddingLeft: '0.16em',
           }}
         >
           {subtitle}
         </p>
       </div>
 
-      {/* RIGHT: OWNER / STAFF */}
+      {/* RIGHT */}
       <div className="flex items-center justify-end gap-2.5 shrink-0">
         {rightSlot}
-
-        {showRoleBadge && (
-          <div className="px-3 py-1.5 rounded-full text-[11px] sm:text-[12px] font-bold tracking-wide border uppercase bg-slate-100 dark:bg-neutral-900 text-slate-800 dark:text-neutral-200 border-slate-200 dark:border-neutral-800 shadow-2xs whitespace-nowrap">
-            {mode === 'owner'
-              ? 'Owner Mode'
-              : currentStaff?.staff_name
-                ? `STAFF: ${currentStaff.staff_name.toUpperCase()}`
-                : 'Staff Mode'}
-          </div>
-        )}
-
-        {showThemeToggle && (
-          <div className="hidden sm:block">
-            <ThemeToggle />
-          </div>
-        )}
       </div>
     </header>
   );

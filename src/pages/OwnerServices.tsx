@@ -26,7 +26,7 @@ export const OwnerServices: React.FC<OwnerServicesProps> = ({
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [sections, setSections] = useState<ServiceSection[]>([]);
   const [loading, setLoading] = useState(false);
-  const { notify } = useNotifications();
+  const { notify, confirm } = useNotifications();
 
   // Add Section state
   const [showAddSection, setShowAddSection] = useState(false);
@@ -100,19 +100,16 @@ export const OwnerServices: React.FC<OwnerServicesProps> = ({
 
   const handleDeleteSectionConfirm = async (section: ServiceSection) => {
     setActiveMenuKey(null);
-    if (section.services.length > 0) {
-      if (
-        !window.confirm(
-          `Section "${section.name}" contains ${section.services.length} services. Are you sure you want to delete this section?`
-        )
-      ) {
-        return;
-      }
-    } else {
-      if (!window.confirm(`Delete section "${section.name}"?`)) {
-        return;
-      }
-    }
+    const ok = await confirm({
+      title: 'Delete Section',
+      message:
+        section.services.length > 0
+          ? `Section "${section.name}" contains ${section.services.length} services. Are you sure you want to delete this section?`
+          : `Are you sure you want to delete section "${section.name}"?`,
+      confirmText: 'Delete',
+      variant: 'danger',
+    });
+    if (!ok) return;
 
     setLoading(true);
     try {
@@ -166,9 +163,13 @@ export const OwnerServices: React.FC<OwnerServicesProps> = ({
 
   const handleDeleteServiceConfirm = async (sectionId: string, serviceId: string, name: string) => {
     setActiveMenuKey(null);
-    if (!window.confirm(`Delete service "${name}"?`)) {
-      return;
-    }
+    const ok = await confirm({
+      title: 'Delete Service',
+      message: `Are you sure you want to delete service "${name}"?`,
+      confirmText: 'Delete',
+      variant: 'danger',
+    });
+    if (!ok) return;
 
     setLoading(true);
     try {

@@ -104,14 +104,14 @@ export const TodaysVehicles: React.FC<TodaysVehiclesProps> = ({
       notify({
         type: 'success',
         title: 'Vehicle Record Deleted',
-        message: 'The vehicle record has been permanently deleted.',
+        message: 'The vehicle record has been moved to Deleted Vehicles.',
         duration: 6000,
         actionLabel: 'Undo',
         onAction: () => { void handleUndoDelete(deletedRecord); },
       });
     } catch (err: any) {
-      setDeleteError('The vehicle record could not be deleted.');
-      notify({ type: 'error', title: 'Delete Failed', message: 'The vehicle record could not be deleted.' });
+      setDeleteError(err?.message || 'The vehicle record could not be deleted.');
+      notify({ type: 'error', title: 'Delete Failed', message: err?.message || 'The vehicle record could not be deleted.' });
     } finally {
       setDeleteLoading(false);
     }
@@ -122,14 +122,20 @@ export const TodaysVehicles: React.FC<TodaysVehiclesProps> = ({
       await restoreJobRecord(deletedRecord);
       reloadRecords();
       notify({ type: 'success', title: 'Vehicle Record Restored', message: 'The vehicle record is back in Today\'s Vehicles.' });
-    } catch {
-      notify({ type: 'error', title: 'Restore Failed', message: 'The vehicle record could not be restored.' });
+    } catch (err: any) {
+      notify({ type: 'error', title: 'Restore Failed', message: err?.message || 'The vehicle record could not be restored.' });
     }
   };
 
   const handleDownloadExcel = () => {
-    if (records.length === 0) return;
-    exportJobsToExcel(records, `GO_GRAND_Todays_Vehicles_${getISTDateKey(new Date())}`);
+    const exported = exportJobsToExcel(records, `GO_GRAND_Todays_Vehicles_${getISTDateKey(new Date())}`);
+    if (!exported) {
+      notify({
+        type: 'warning',
+        title: 'Nothing to Export',
+        message: 'No vehicle records available to export.',
+      });
+    }
   };
 
   const formatDate = (isoString: string) => {

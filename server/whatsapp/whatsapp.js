@@ -3,6 +3,7 @@ import makeWASocket, {
   Browsers,
   DisconnectReason,
   fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   makeCacheableSignalKeyStore,
 } from 'baileys';
 import QRCode from 'qrcode';
@@ -26,13 +27,15 @@ function maskJidForSafeLog(str) {
  * (`src/whatsapp.ts`) on Baileys v7 (`baileys@7.0.0-rc13`) + permanent Supabase persistence.
  */
 export class WhatsAppSession extends EventEmitter {
-  constructor(id, { store, webhookHandler, makeSocketImpl, fetchVersionImpl, logger } = {}) {
+  constructor(id, { store, webhookHandler, makeSocketImpl, fetchVersionImpl, fetchWaWebVersionImpl, logger } = {}) {
     super();
     this.id = id;
     this.store = store;
     this.webhookHandler = webhookHandler || null;
     this.makeSocketImpl = makeSocketImpl || makeWASocket;
+    this.customFetchVersionImpl = fetchVersionImpl || null;
     this.fetchVersionImpl = fetchVersionImpl || fetchLatestBaileysVersion;
+    this.fetchWaWebVersionImpl = fetchWaWebVersionImpl || fetchLatestWaWebVersion;
     this.logger = logger || defaultLogger;
 
     this.sock = null;
@@ -51,6 +54,9 @@ export class WhatsAppSession extends EventEmitter {
     this.lastDisconnectReason = null;
     this.lastDisconnectCode = null;
     this.reconnectAttempts = 0;
+    this.consecutive405Count = 0;
+    this.cachedVersion = null;
+    this.lastVersionFetchTime = 0;
     this.recentIncomingMessages = [];
     this.recentOutgoingStatuses = new Map();
     this.seenMessageIds = new Set();
@@ -152,6 +158,56 @@ export class WhatsAppSession extends EventEmitter {
     return [...this.recentIncomingMessages];
   }
 
+  _invalidateCachedVersion() {
+    this.cachedVersion = null;
+    this.lastVersionFetchTime = 0;
+  }
+
+  async _resolveWhatsAppVersion() {
+    const ONE_DAY = 24 * 60 * 60 * 1000;
+    if (this.cachedVersion && Date.now() - this.lastVersionFetchTime < ONE_DAY) {
+      return this.cachedVersion;
+    }
+
+    const withTimeout = (promise, ms = 4000) => {
+      let timer = null;
+      return Promise.race([
+        promise,
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('version fetch timeout')), ms);
+        }),
+      ]).finally(() => {
+        if (timer) clearTimeout(timer);
+      });
+    };
+
+    try {
+      const waWebFetched = await withTimeout(this.fetchWaWebVersionImpl({ timeout: 4000 }), 4000);
+      if (waWebFetched?.isLatest && Array.isArray(waWebFetched.version) && waWebFetched.version.length === 3) {
+        this.cachedVersion = waWebFetched.version;
+        this.lastVersionFetchTime = Date.now();
+        return waWebFetched.version;
+      }
+    } catch (err) {
+      console.warn(`[${this.id}] fetchLatestWaWebVersion fallback:`, err?.message || err);
+    }
+
+    try {
+      const baileysFetched = await withTimeout(this.fetchVersionImpl(), 4000);
+      if (baileysFetched?.isLatest && Array.isArray(baileysFetched.version) && baileysFetched.version.length === 3) {
+        this.cachedVersion = baileysFetched.version;
+        this.lastVersionFetchTime = Date.now();
+        return baileysFetched.version;
+      }
+    } catch (err) {
+      console.warn(`[${this.id}] fetchLatestBaileysVersion fallback:`, err?.message || err);
+    }
+
+    if (this.cachedVersion) return this.cachedVersion;
+    // Do not cache static fallback so subsequent reconnects still attempt live WA Web lookup
+    return [2, 3000, 1056643362];
+  }
+
   async connect(force = false) {
     if (this.stopped) return;
     if (this.connectPromise) {
@@ -196,17 +252,19 @@ export class WhatsAppSession extends EventEmitter {
     let version;
     if (process.env.WA_WEB_VERSION) {
       version = process.env.WA_WEB_VERSION.split('.').map(Number);
-    } else {
+    } else if (this.customFetchVersionImpl) {
       try {
         const fetched = await Promise.race([
-          this.fetchVersionImpl(),
+          this.customFetchVersionImpl(),
           new Promise((_, reject) => setTimeout(() => reject(new Error('version fetch timeout')), 4000)),
         ]);
         version = fetched.version;
       } catch (err) {
-        console.warn(`[${this.id}] fetchLatestBaileysVersion fallback:`, err?.message || err);
-        version = [2, 3000, 1027934701];
+        console.warn(`[${this.id}] custom fetchVersionImpl fallback:`, err?.message || err);
+        version = [2, 3000, 1056643362];
       }
+    } else {
+      version = await this._resolveWhatsAppVersion();
     }
 
     const keysWithCache = makeCacheableSignalKeyStore(auth.state.keys, this.logger);
@@ -274,6 +332,7 @@ export class WhatsAppSession extends EventEmitter {
         this.currentQR = null;
         this.currentQrDataUrl = null;
         this.reconnectAttempts = 0;
+        this.consecutive405Count = 0;
         this.lastConnectedAt = new Date().toISOString();
         const phone = this.getConnectedPhoneNumber();
         console.log(`[${this.id}] ✅ WhatsApp connected as ${phone || this.sock?.user?.id || 'unknown'}`);
@@ -287,6 +346,17 @@ export class WhatsAppSession extends EventEmitter {
         const loggedOut = statusCode === DisconnectReason.loggedOut || statusCode === 401;
         const restartRequired = statusCode === DisconnectReason.restartRequired || statusCode === 515;
         const replaced = statusCode === DisconnectReason.connectionReplaced || statusCode === 440;
+        const isVersionRejected405 = statusCode === 405;
+
+        if (isVersionRejected405) {
+          this._invalidateCachedVersion();
+          this.consecutive405Count += 1;
+          console.warn(
+            `[${this.id}] ⚠️ WhatsApp rejected client version (405). Invalidated cached WA Web version (consecutive 405s: ${this.consecutive405Count}).`
+          );
+        } else {
+          this.consecutive405Count = 0;
+        }
 
         this.lastDisconnectAt = new Date().toISOString();
         this.lastDisconnectCode = statusCode ?? null;
@@ -340,12 +410,16 @@ export class WhatsAppSession extends EventEmitter {
         if (restartRequired) {
           this.connect(true).catch((err) => console.error(`[${this.id}] Immediate 515 restart failed:`, err?.message || err));
         } else if (!this.reconnectTimer) {
+          const reconnectDelayMs =
+            isVersionRejected405 && this.consecutive405Count >= 3
+              ? Math.min(300000, 30000 * this.consecutive405Count)
+              : RECONNECT_BACKOFF_MS;
           this.reconnectTimer = setTimeout(() => {
             this.reconnectTimer = null;
             if (!this.stopped) {
               this.connect().catch((err) => console.error(`[${this.id}] Reconnect attempt failed:`, err?.message || err));
             }
-          }, RECONNECT_BACKOFF_MS);
+          }, reconnectDelayMs);
         }
       }
     });

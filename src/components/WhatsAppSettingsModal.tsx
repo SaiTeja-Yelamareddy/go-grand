@@ -1,7 +1,19 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { CheckCircle2, RefreshCw, LogOut, Send, Smartphone, AlertCircle, X, Server, Globe } from 'lucide-react';
 import { io, Socket } from 'socket.io-client';
-import { getWhatsAppBackendUrl } from '../config/apiConfig';
+import {
+  getWhatsAppBackendUrl,
+  probeWhatsAppBackendHealth,
+} from '../config/apiConfig';
+import { authenticatedFetch, getSupabaseAccessToken } from '../config/authConfig';
+import {
+  fetchWhatsAppStatusWithHealth,
+  connectWhatsAppWithAuth,
+  extractConnectedUserPhone,
+  formatWhatsAppPhoneDisplay,
+  resolveWhatsAppConnectionState,
+  type WhatsAppErrorKind,
+} from '../utils/whatsappStatusClient';
 import { sendWhatsAppMessageViaBackend, classifyWhatsAppError } from '../utils/invoiceUtils';
 import { useNotifications } from './NotificationSystem';
 
@@ -10,18 +22,6 @@ interface WhatsAppSettingsModalProps {
   onClose: () => void;
 }
 
-const formatDisplayPhone = (rawNumber?: string | null) => {
-  if (!rawNumber) return 'WhatsApp Owner';
-  const clean = rawNumber.replace(/\D/g, '');
-  if (clean.length === 12 && clean.startsWith('91')) {
-    return `+91 ${clean.slice(2, 7)} ${clean.slice(7)}`;
-  }
-  if (clean.length === 10) {
-    return `+91 ${clean.slice(0, 5)} ${clean.slice(5)}`;
-  }
-  return `+${clean}`;
-};
-
 export const WhatsAppSettingsModal: React.FC<WhatsAppSettingsModalProps> = ({ isOpen, onClose }) => {
   const { notifyWhatsAppState } = useNotifications();
   const [status, setStatus] = useState<'connecting' | 'qr_ready' | 'connected' | 'logged_out' | 'reconnecting' | 'error'>('connecting');
@@ -29,11 +29,12 @@ export const WhatsAppSettingsModal: React.FC<WhatsAppSettingsModalProps> = ({ is
   const [qrCode, setQrCode] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [serverOnline, setServerOnline] = useState<boolean>(false);
+  const [statusError, setStatusError] = useState<{ kind: WhatsAppErrorKind; message: string } | null>(null);
   const [testPhone, setTestPhone] = useState<string>('');
   const [testMessage, setTestMessage] = useState<string>('Hello from Go Grand Car Wash! 🚗');
   const [sendingTest, setSendingTest] = useState<boolean>(false);
   const [testFeedback, setTestFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
-  
+
   // Custom Cloud Backend URL Configuration
   const [customBackendUrl, setCustomBackendUrl] = useState<string>('');
   const [showServerConfig, setShowServerConfig] = useState<boolean>(false);
@@ -63,6 +64,15 @@ export const WhatsAppSettingsModal: React.FC<WhatsAppSettingsModalProps> = ({ is
     }, delay);
   };
 
+  const applyStatusPayload = (data: any) => {
+    setConnectedUser((prevUser) => {
+      const next = resolveWhatsAppConnectionState(data, prevUser);
+      setStatus(next.status);
+      setQrCode(next.qrCode);
+      return next.connectedUser;
+    });
+  };
+
   const fetchStatus = async (automaticRetry = false) => {
     if (!automaticRetry) setIsLoading(true);
     const controller = new AbortController();
@@ -70,41 +80,45 @@ export const WhatsAppSettingsModal: React.FC<WhatsAppSettingsModalProps> = ({ is
 
     try {
       console.log(`[WHATSAPP HEALTH] GET ${activeBackendUrl}/api/whatsapp/status`);
-      const res = await fetch(`${activeBackendUrl}/api/whatsapp/status`, {
-        method: 'GET',
-        signal: controller.signal,
-      });
-      clearTimeout(timeoutId);
+      const result = await fetchWhatsAppStatusWithHealth(
+        {
+          baseUrl: activeBackendUrl,
+          getAccessToken: () => getSupabaseAccessToken(),
+          authFetch: authenticatedFetch,
+          probeHealth: probeWhatsAppBackendHealth,
+        },
+        controller.signal
+      );
 
-      if (res.ok) {
-        const data = await res.json();
+      if (result.serverOnline) {
         retryAttemptRef.current = 0;
         clearRetryTimer();
         setServerOnline(true);
-        if (data.connected) {
-          setStatus('connected');
-          setConnectedUser(data.user);
-        } else if (data.qrCode) {
-          setStatus('qr_ready');
-          setQrCode(data.qrCode);
-        } else if (data.diagnostics?.last_disconnect_code === 401 || data.diagnostics?.last_disconnect_reason === 'Logged out') {
-          setStatus('logged_out');
-        } else if (data.diagnostics?.reconnect_attempts > 0) {
-          setStatus('reconnecting');
-        } else if (data.isConnecting) {
-          setStatus('connecting');
+
+        if (result.errorKind && result.errorMessage) {
+          setStatusError({ kind: result.errorKind, message: result.errorMessage });
+          if (result.health?.whatsappConnected) {
+            setStatus('connected');
+            setQrCode(null);
+            const healthPhone = extractConnectedUserPhone(result.health);
+            setConnectedUser((prev) => healthPhone || prev);
+          } else {
+            setStatus('connecting');
+            setConnectedUser(null);
+          }
         } else {
-          setStatus('connecting');
+          setStatusError(null);
+          applyStatusPayload(result.data);
         }
       } else {
         setServerOnline(false);
+        setStatusError(
+          result.errorMessage ? { kind: 'offline', message: result.errorMessage } : null
+        );
         scheduleStatusRetry();
       }
-    } catch (err) {
-      console.warn('[WHATSAPP HEALTH] Check failed or timed out:', err);
-      setServerOnline(false);
-      scheduleStatusRetry();
     } finally {
+      clearTimeout(timeoutId);
       setIsLoading(false);
     }
   };
@@ -113,25 +127,38 @@ export const WhatsAppSettingsModal: React.FC<WhatsAppSettingsModalProps> = ({ is
     setIsLoading(true);
     try {
       console.log(`[WHATSAPP HEALTH] POST ${activeBackendUrl}/api/whatsapp/connect`);
-      const res = await fetch(`${activeBackendUrl}/api/whatsapp/connect`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ force: true }),
-      });
-      if (res.ok) {
-        const data = await res.json();
+      const result = await connectWhatsAppWithAuth(
+        {
+          baseUrl: activeBackendUrl,
+          getAccessToken: () => getSupabaseAccessToken(),
+          authFetch: authenticatedFetch,
+          probeHealth: probeWhatsAppBackendHealth,
+        },
+        { force: true }
+      );
+
+      if (result.serverOnline) {
+        retryAttemptRef.current = 0;
+        clearRetryTimer();
         setServerOnline(true);
-        if (data.connected) {
-          setStatus('connected');
-          setConnectedUser(data.user);
-        } else if (data.qrCode) {
-          setStatus('qr_ready');
-          setQrCode(data.qrCode);
+        if (result.errorKind && result.errorMessage) {
+          setStatusError({ kind: result.errorKind, message: result.errorMessage });
+        } else {
+          setStatusError(null);
+          if (result.data?.connected || result.data?.qrCode) {
+            applyStatusPayload(result.data);
+          }
+          if (!result.data?.connected || !extractConnectedUserPhone(result.data)) {
+            await fetchStatus(true);
+          }
         }
+      } else {
+        setServerOnline(false);
+        setStatusError(
+          result.errorMessage ? { kind: 'offline', message: result.errorMessage } : null
+        );
+        scheduleStatusRetry();
       }
-    } catch {
-      setServerOnline(false);
-      scheduleStatusRetry();
     } finally {
       setIsLoading(false);
     }
@@ -195,6 +222,7 @@ export const WhatsAppSettingsModal: React.FC<WhatsAppSettingsModalProps> = ({ is
 
       socket.on('qr', (data: { qrCode: string }) => {
         setQrCode(data.qrCode);
+        setConnectedUser(null);
         setStatus('qr_ready');
         setIsLoading(false);
         setServerOnline(true);
@@ -202,16 +230,7 @@ export const WhatsAppSettingsModal: React.FC<WhatsAppSettingsModalProps> = ({ is
 
       socket.on('status', (data: { status: any; connected: boolean; user?: string; qrCode?: string }) => {
         setServerOnline(true);
-        if (data.connected) {
-          setStatus('connected');
-          setConnectedUser(data.user || 'Linked Owner Account');
-          setQrCode(null);
-        } else if (data.qrCode) {
-          setStatus('qr_ready');
-          setQrCode(data.qrCode);
-        } else if (data.status) {
-          setStatus(data.status);
-        }
+        applyStatusPayload(data);
         setIsLoading(false);
       });
     } catch {
@@ -253,7 +272,7 @@ export const WhatsAppSettingsModal: React.FC<WhatsAppSettingsModalProps> = ({ is
     setConnectedUser(null);
     setQrCode(null);
     try {
-      const res = await fetch(`${activeBackendUrl}/api/whatsapp/logout`, { method: 'POST' });
+      const res = await authenticatedFetch(`${activeBackendUrl}/api/whatsapp/logout`, { method: 'POST' });
       if (res.ok) {
         // Immediately request fresh QR code via socket and backend trigger without waiting
         if (socketRef.current?.connected) {
@@ -324,9 +343,9 @@ export const WhatsAppSettingsModal: React.FC<WhatsAppSettingsModalProps> = ({ is
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       {/* Backdrop */}
-      <div 
-        className="fixed inset-0 bg-black/50 backdrop-blur-xs transition-opacity" 
-        onClick={onClose} 
+      <div
+        className="fixed inset-0 bg-black/50 backdrop-blur-xs transition-opacity"
+        onClick={onClose}
         aria-hidden="true"
       />
 
@@ -365,11 +384,10 @@ export const WhatsAppSettingsModal: React.FC<WhatsAppSettingsModalProps> = ({ is
               <span>Backend Engine Status:</span>
             </span>
             <div className="flex items-center space-x-2">
-              <span className={`text-xs font-extrabold px-2.5 py-1 rounded-full ${
-                serverOnline
-                  ? 'bg-emerald-100 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800/60'
-                  : 'bg-rose-100 dark:bg-rose-950/40 text-rose-700 dark:text-rose-400 border border-rose-200 dark:border-rose-800/60'
-              }`}>
+              <span className={`text-xs font-extrabold px-2.5 py-1 rounded-full ${serverOnline
+                ? 'bg-emerald-100 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800/60'
+                : 'bg-rose-100 dark:bg-rose-950/40 text-rose-700 dark:text-rose-400 border border-rose-200 dark:border-rose-800/60'
+                }`}>
                 {serverOnline ? 'Online' : 'Server Offline'}
               </span>
               <button
@@ -411,6 +429,25 @@ export const WhatsAppSettingsModal: React.FC<WhatsAppSettingsModalProps> = ({ is
                   Retry Connection
                 </button>
               </div>
+            </div>
+          )}
+
+          {/* Auth / Permission / Backend Error Warning (Server is Online) */}
+          {serverOnline && statusError && !isLoading && (
+            <div className="p-4 bg-amber-50 dark:bg-amber-950/30 rounded-2xl border border-amber-200 dark:border-amber-900/50 text-amber-900 dark:text-amber-300 space-y-1.5">
+              <div className="flex items-center space-x-2 font-bold text-xs">
+                <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                <span>
+                  {statusError.kind === 'auth_required'
+                    ? 'Authentication Required'
+                    : statusError.kind === 'forbidden'
+                      ? 'Permission Denied'
+                      : 'Backend Server Error'}
+                </span>
+              </div>
+              <p className="text-xs leading-relaxed text-amber-800 dark:text-amber-400">
+                {statusError.message}
+              </p>
             </div>
           )}
 
@@ -478,7 +515,7 @@ export const WhatsAppSettingsModal: React.FC<WhatsAppSettingsModalProps> = ({ is
                 <div>
                   <p className="text-[10px] uppercase font-bold text-slate-400">Linked Account</p>
                   <p className="text-sm font-extrabold text-slate-800 dark:text-slate-100">
-                    {formatDisplayPhone(connectedUser)}
+                    {formatWhatsAppPhoneDisplay(connectedUser)}
                   </p>
                 </div>
                 <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300">
@@ -514,7 +551,7 @@ export const WhatsAppSettingsModal: React.FC<WhatsAppSettingsModalProps> = ({ is
                     onClick={async () => {
                       setIsLoading(true);
                       try {
-                        await fetch(`${activeBackendUrl}/api/whatsapp/logout`, { method: 'POST' });
+                        await authenticatedFetch(`${activeBackendUrl}/api/whatsapp/logout`, { method: 'POST' });
                         await handleManualConnect();
                       } finally {
                         setIsLoading(false);
@@ -537,7 +574,7 @@ export const WhatsAppSettingsModal: React.FC<WhatsAppSettingsModalProps> = ({ is
                     Preparing WhatsApp Engine...
                   </p>
                   <p className="text-[11px] text-slate-400 dark:text-slate-500 text-center max-w-xs">
-                    Generating a fresh QR code for pairing. Please hold on a moment...
+                     Generating a fresh QR code for pairing. Please hold on a moment...
                   </p>
                   <button
                     type="button"
@@ -606,11 +643,10 @@ export const WhatsAppSettingsModal: React.FC<WhatsAppSettingsModalProps> = ({ is
 
               {testFeedback && (
                 <div
-                  className={`p-3 rounded-xl text-xs font-semibold flex items-center space-x-2 animate-fade-in ${
-                    testFeedback.type === 'success'
-                      ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
-                      : 'bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-300 border border-rose-200 dark:border-rose-800'
-                  }`}
+                  className={`p-3 rounded-xl text-xs font-semibold flex items-center space-x-2 animate-fade-in ${testFeedback.type === 'success'
+                    ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
+                    : 'bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-300 border border-rose-200 dark:border-rose-800'
+                    }`}
                 >
                   {testFeedback.type === 'success' ? (
                     <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />

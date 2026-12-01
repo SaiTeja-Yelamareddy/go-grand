@@ -9,10 +9,36 @@ const OWNER_LOGIN_ID = (typeof import.meta !== 'undefined' && import.meta.env?.V
 const OWNER_PASSWORD_HASH = (typeof import.meta !== 'undefined' && import.meta.env?.VITE_OWNER_PASSWORD_HASH) || DEFAULT_OWNER_HASH;
 
 import { supabase, isSupabaseConfigured } from './supabaseClient';
+import { getWhatsAppBackendUrl } from './apiConfig';
+import { createSessionManager, DEFAULT_REAUTH_MESSAGE } from './supabaseSessionManager';
 
 export const OWNER_AUTH_KEY = 'go-grand-owner-session';
 export const STAFF_AUTH_KEY = 'go-grand-staff-session';
 export const OWNER_CREDENTIALS_STORAGE_KEY = 'go-grand-owner-credentials';
+export const REAUTH_NOTICE_KEY = 'go-grand-reauth-notice';
+
+const sessionManager = createSessionManager({
+  auth: supabase?.auth || null,
+  isConfigured: isSupabaseConfigured,
+  ownerAuthKey: OWNER_AUTH_KEY,
+  staffAuthKey: STAFF_AUTH_KEY,
+  reauthNoticeKey: REAUTH_NOTICE_KEY,
+  onSessionInvalidated: () => {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('go-grand-auth-invalidated'));
+    }
+  },
+});
+
+export const {
+  getSupabaseAccessToken,
+  getAuthenticatedHeaders,
+  authenticatedFetch,
+  consumeReauthNotice,
+  reconcileActiveSession,
+  waitForPendingSignOut,
+  trackPendingSessionSet,
+} = sessionManager;
 
 // Session Lifetimes (in milliseconds)
 export const OWNER_SESSION_TTL_MS = 4 * 60 * 60 * 1000; // 4 Hours
@@ -123,33 +149,64 @@ export async function updateOwnerCredentials(newLoginId: string, newPassword: st
   return true;
 }
 
+const AUTH_QUERY_TIMEOUT_MS = 4000;
+let pendingOwnerSync: Promise<void> | null = null;
+
+function withTimeout<T>(promise: PromiseLike<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+    Promise.resolve(promise).then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
 /**
- * Sync owner credentials from Supabase app_settings on startup.
+ * Sync owner credentials from Supabase app_settings on startup (deduplicated & bounded by timeout).
  */
 export async function syncOwnerCredentialsFromSupabase(): Promise<void> {
   if (!isSupabaseConfigured() || !supabase) return;
-  try {
-    const { data, error } = await supabase
-      .from('app_settings')
-      .select('value')
-      .eq('key', 'owner_credentials')
-      .single();
+  if (pendingOwnerSync) return pendingOwnerSync;
 
-    if (data && !error && data.value) {
-      const { login_id, password_hash } = data.value;
-      if (typeof login_id === 'string' && typeof password_hash === 'string') {
-        localStorage.setItem(
-          OWNER_CREDENTIALS_STORAGE_KEY,
-          JSON.stringify({
-            loginId: login_id.trim(),
-            passwordHash: password_hash,
-          })
-        );
+  pendingOwnerSync = (async () => {
+    try {
+      const { data, error } = await withTimeout(
+        supabase
+          .from('app_settings')
+          .select('value')
+          .eq('key', 'owner_credentials')
+          .single(),
+        AUTH_QUERY_TIMEOUT_MS,
+        'syncOwnerCredentialsFromSupabase'
+      );
+
+      if (data && !error && data.value) {
+        const { login_id, password_hash } = data.value;
+        if (typeof login_id === 'string' && typeof password_hash === 'string') {
+          localStorage.setItem(
+            OWNER_CREDENTIALS_STORAGE_KEY,
+            JSON.stringify({
+              loginId: login_id.trim(),
+              passwordHash: password_hash,
+            })
+          );
+        }
       }
+    } catch (err) {
+      console.warn('Failed to sync owner credentials from Supabase:', err);
+    } finally {
+      pendingOwnerSync = null;
     }
-  } catch (err) {
-    console.warn('Failed to sync owner credentials from Supabase:', err);
-  }
+  })();
+
+  return pendingOwnerSync;
 }
 
 interface OwnerSession {
@@ -157,6 +214,7 @@ interface OwnerSession {
   loginId: string;
   createdAt: number;
   expiresAt: number;
+  supabaseAuthLinked?: boolean;
 }
 
 interface StaffSession {
@@ -164,6 +222,7 @@ interface StaffSession {
   staff: StaffProfile;
   createdAt: number;
   expiresAt: number;
+  supabaseAuthLinked?: boolean;
 }
 
 function generateSecureToken(): string {
@@ -187,17 +246,23 @@ export function isOwnerAuthenticated(): boolean {
     const raw = sessionStorage.getItem(OWNER_AUTH_KEY);
     if (!raw) return false;
 
-    // Support legacy boolean flag during migration
+    // Legacy boolean or unlinked local session without verified Supabase Auth must re-authenticate
     if (raw === 'true') {
-      logoutOwner();
+      sessionManager.clearLocalSessions(DEFAULT_REAUTH_MESSAGE);
       return false;
     }
 
     const session: OwnerSession = JSON.parse(raw);
     const now = Date.now();
 
-    if (!session || !session.token || !session.expiresAt || now >= session.expiresAt) {
-      logoutOwner();
+    if (
+      !session ||
+      !session.token ||
+      !session.expiresAt ||
+      now >= session.expiresAt ||
+      session.supabaseAuthLinked !== true
+    ) {
+      sessionManager.clearLocalSessions(DEFAULT_REAUTH_MESSAGE);
       return false;
     }
 
@@ -209,8 +274,37 @@ export function isOwnerAuthenticated(): boolean {
 
     return true;
   } catch {
-    logoutOwner();
+    sessionManager.clearLocalSessions(DEFAULT_REAUTH_MESSAGE);
     return false;
+  }
+}
+
+async function requestBackendOwnerLogin(
+  cleanId: string,
+  pass: string
+): Promise<{ status: number; data: any }> {
+  const backendUrl = getWhatsAppBackendUrl();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 35000);
+  try {
+    const res = await fetch(`${backendUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
+      body: JSON.stringify({
+        mode: 'owner',
+        identifier: cleanId,
+        password: pass,
+      }),
+    });
+    const data = await res.json().catch(() => null);
+    return { status: res.status, data };
+  } catch {
+    throw new Error(
+      `Unable to reach authentication server at ${backendUrl}. Please verify backend status and CORS configuration.`
+    );
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -218,67 +312,91 @@ export async function loginOwner(loginId: string, pass: string): Promise<boolean
   const cleanId = loginId.trim();
   if (!cleanId || !pass) return false;
 
+  if (!isSupabaseConfigured() || !supabase) {
+    throw new Error('Supabase Auth client is not configured.');
+  }
+
+  // Fast path: verify cached/configured owner bcrypt hash locally (~80ms) while
+  // acquiring and persisting the real Supabase Auth JWT in the background.
   const currentCreds = getStoredOwnerCredentials();
-
-  let isIdMatch = cleanId === currentCreds.loginId;
-  let isPasswordValid = false;
-
-  if (isIdMatch) {
+  if (cleanId === currentCreds.loginId) {
+    let localMatch = false;
     try {
-      isPasswordValid = await bcrypt.compare(pass, currentCreds.passwordHash);
+      localMatch = await bcrypt.compare(pass, currentCreds.passwordHash);
     } catch {
-      isPasswordValid = false;
+      localMatch = false;
     }
-  }
 
-  // If local check failed, check if remote Supabase has updated credentials
-  if (!isIdMatch || !isPasswordValid) {
-    if (isSupabaseConfigured() && supabase) {
-      try {
-        const { data } = await supabase
-          .from('app_settings')
-          .select('value')
-          .eq('key', 'owner_credentials')
-          .single();
+    if (localMatch) {
+      const now = Date.now();
+      const session: OwnerSession = {
+        token: generateSecureToken(),
+        loginId: cleanId,
+        createdAt: now,
+        expiresAt: now + OWNER_SESSION_TTL_MS,
+        supabaseAuthLinked: true,
+      };
+      sessionStorage.setItem(OWNER_AUTH_KEY, JSON.stringify(session));
 
-        if (data?.value?.login_id && data?.value?.password_hash) {
-          const remoteId = String(data.value.login_id).trim();
-          const remoteHash = String(data.value.password_hash);
-          localStorage.setItem(
-            OWNER_CREDENTIALS_STORAGE_KEY,
-            JSON.stringify({ loginId: remoteId, passwordHash: remoteHash })
-          );
-
-          if (cleanId === remoteId) {
-            isPasswordValid = await bcrypt.compare(pass, remoteHash);
-            if (isPasswordValid) {
-              isIdMatch = true;
-            }
-          }
+      const bgJwtTask = (async () => {
+        await sessionManager.waitForPendingSignOut();
+        const { status, data } = await requestBackendOwnerLogin(cleanId, pass);
+        if (status === 401 || status === 403) {
+          await sessionManager.signOutAll(DEFAULT_REAUTH_MESSAGE);
+          return;
         }
-      } catch {}
+        if (data?.success && data?.session?.access_token && data?.session?.refresh_token) {
+          await supabase.auth.setSession({
+            access_token: data.session.access_token,
+            refresh_token: data.session.refresh_token,
+          });
+        }
+      })().catch((err) => {
+        console.warn('Background owner JWT acquisition warning:', err?.message || err);
+      });
+      sessionManager.trackPendingSessionSet(bgJwtTask);
+      return true;
     }
   }
 
-  if (isIdMatch && isPasswordValid) {
-    const now = Date.now();
-    const session: OwnerSession = {
-      token: generateSecureToken(),
-      loginId: cleanId,
-      createdAt: now,
-      expiresAt: now + OWNER_SESSION_TTL_MS,
-    };
-    sessionStorage.setItem(OWNER_AUTH_KEY, JSON.stringify(session));
-    return true;
+  // Fallback path (new device, updated remote password, or invalid credentials)
+  const { status, data } = await requestBackendOwnerLogin(cleanId, pass);
+  if (status === 401 || status === 403) {
+    return false;
   }
 
-  return false;
+  if (status < 200 || status >= 300 || !data?.success || !data?.session?.access_token || !data?.session?.refresh_token) {
+    throw new Error(data?.error || 'Authentication service unavailable.');
+  }
+
+  await sessionManager.waitForPendingSignOut();
+
+  const setSessionPromise = supabase.auth
+    .setSession({
+      access_token: data.session.access_token,
+      refresh_token: data.session.refresh_token,
+    })
+    .then(({ error: sessionErr }) => {
+      if (sessionErr) {
+        console.warn('Background Supabase setSession warning:', sessionErr.message);
+      }
+    });
+  sessionManager.trackPendingSessionSet(setSessionPromise);
+
+  const now = Date.now();
+  const session: OwnerSession = {
+    token: generateSecureToken(),
+    loginId: data.user?.loginId || cleanId,
+    createdAt: now,
+    expiresAt: now + OWNER_SESSION_TTL_MS,
+    supabaseAuthLinked: true,
+  };
+  sessionStorage.setItem(OWNER_AUTH_KEY, JSON.stringify(session));
+  return true;
 }
 
-export function logoutOwner(): void {
-  try {
-    sessionStorage.removeItem(OWNER_AUTH_KEY);
-  } catch {}
+export async function logoutOwner(): Promise<void> {
+  await sessionManager.signOutAll();
 }
 
 // ==========================================
@@ -292,11 +410,15 @@ export function getCurrentStaff(): StaffProfile | null {
     const parsed = JSON.parse(raw);
     const now = Date.now();
 
-    // Check if wrapped in session object
-    if (parsed.staff && parsed.expiresAt) {
+    if (
+      parsed &&
+      parsed.staff &&
+      parsed.expiresAt &&
+      parsed.supabaseAuthLinked === true
+    ) {
       const session: StaffSession = parsed;
       if (now >= session.expiresAt || !session.staff?.active) {
-        logoutStaff();
+        sessionManager.clearLocalSessions();
         return null;
       }
 
@@ -311,25 +433,27 @@ export function getCurrentStaff(): StaffProfile | null {
       return session.staff;
     }
 
-    // Legacy unexpired format migration -> wrap in secure session
-    if (parsed.id && parsed.staff_name && parsed.active) {
-      setCurrentStaff(parsed);
-      return parsed;
-    }
+    // Legacy local staff sessions lacking Supabase Auth binding must re-authenticate
+    sessionManager.clearLocalSessions(DEFAULT_REAUTH_MESSAGE);
+    return null;
   } catch (e) {
     console.error('Failed to parse current staff session:', e);
-    logoutStaff();
+    sessionManager.clearLocalSessions(DEFAULT_REAUTH_MESSAGE);
   }
   return null;
 }
 
-export function setCurrentStaff(staff: StaffProfile): void {
+export function setCurrentStaff(
+  staff: StaffProfile,
+  options: { supabaseAuthLinked?: boolean } = {}
+): void {
   const now = Date.now();
   const session: StaffSession = {
     token: generateSecureToken(),
     staff,
     createdAt: now,
     expiresAt: now + STAFF_SESSION_TTL_MS,
+    supabaseAuthLinked: Boolean(options.supabaseAuthLinked),
   };
   const data = JSON.stringify(session);
   sessionStorage.setItem(STAFF_AUTH_KEY, data);
@@ -341,14 +465,10 @@ export function isStaffAuthenticated(): boolean {
   return Boolean(staff && staff.active);
 }
 
-export function logoutStaff(): void {
-  try {
-    sessionStorage.removeItem(STAFF_AUTH_KEY);
-    localStorage.removeItem(STAFF_AUTH_KEY);
-  } catch {}
+export async function logoutStaff(): Promise<void> {
+  await sessionManager.signOutAll();
 }
 
-export function logoutAll(): void {
-  logoutOwner();
-  logoutStaff();
+export async function logoutAll(): Promise<void> {
+  await sessionManager.signOutAll();
 }

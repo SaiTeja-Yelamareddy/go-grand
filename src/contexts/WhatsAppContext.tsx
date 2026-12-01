@@ -1,6 +1,17 @@
 import React, { createContext, useContext, useEffect, useState, useRef } from 'react';
 import { io, Socket } from 'socket.io-client';
-import { getWhatsAppBackendUrl } from '../config/apiConfig';
+import {
+  getWhatsAppBackendUrl,
+  probeWhatsAppBackendHealth,
+} from '../config/apiConfig';
+import { authenticatedFetch, getSupabaseAccessToken } from '../config/authConfig';
+import {
+  fetchWhatsAppStatusWithHealth,
+  connectWhatsAppWithAuth,
+  extractConnectedUserPhone,
+  resolveWhatsAppConnectionState,
+  type WhatsAppErrorKind,
+} from '../utils/whatsappStatusClient';
 import { useNotifications } from '../components/NotificationSystem';
 
 interface WhatsAppContextType {
@@ -8,6 +19,7 @@ interface WhatsAppContextType {
   connectedUser: string | null;
   qrCode: string | null;
   serverOnline: boolean;
+  statusError: { kind: WhatsAppErrorKind; message: string } | null;
   isLoading: boolean;
   fetchStatus: (automaticRetry?: boolean) => Promise<void>;
   handleManualConnect: () => Promise<void>;
@@ -22,8 +34,9 @@ export const WhatsAppProvider: React.FC<React.PropsWithChildren> = ({ children }
   const [qrCode, setQrCode] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [serverOnline, setServerOnline] = useState<boolean>(false);
+  const [statusError, setStatusError] = useState<{ kind: WhatsAppErrorKind; message: string } | null>(null);
   
-  const { notify, dismiss } = useNotifications();
+  const { notify, dismiss, confirm } = useNotifications();
   const notificationIdRef = useRef<string | null>(null);
   const isRecoveringRef = useRef<boolean>(false);
   
@@ -51,24 +64,36 @@ export const WhatsAppProvider: React.FC<React.PropsWithChildren> = ({ children }
     }, delay);
   };
 
+  const applyStatusPayload = (data: any) => {
+    setConnectedUser((prevUser) => {
+      const next = resolveWhatsAppConnectionState(data, prevUser);
+      setStatus(next.status);
+      setQrCode(next.qrCode);
+      return next.connectedUser;
+    });
+  };
+
   const fetchStatus = async (automaticRetry = false) => {
     if (!automaticRetry) setIsLoading(true);
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 12000);
 
     try {
-      const res = await fetch(`${activeBackendUrl}/api/whatsapp/status`, {
-        method: 'GET',
-        signal: controller.signal,
-      });
-      clearTimeout(timeoutId);
+      const result = await fetchWhatsAppStatusWithHealth(
+        {
+          baseUrl: activeBackendUrl,
+          getAccessToken: () => getSupabaseAccessToken(),
+          authFetch: authenticatedFetch,
+          probeHealth: probeWhatsAppBackendHealth,
+        },
+        controller.signal
+      );
 
-      if (res.ok) {
-        const data = await res.json();
+      if (result.serverOnline) {
         retryAttemptRef.current = 0;
         clearRetryTimer();
         setServerOnline(true);
-        
+
         if (isRecoveringRef.current) {
           isRecoveringRef.current = false;
           if (notificationIdRef.current) dismiss(notificationIdRef.current);
@@ -76,31 +101,33 @@ export const WhatsAppProvider: React.FC<React.PropsWithChildren> = ({ children }
             type: 'success',
             title: 'WhatsApp Ready ✓',
             message: 'The WhatsApp service is connected.',
-            duration: 4000
+            duration: 4000,
           });
         }
 
-        if (data.connected) {
-          setStatus('connected');
-          setConnectedUser(data.user);
-        } else if (data.qrCode) {
-          setStatus('qr_ready');
-          setQrCode(data.qrCode);
-        } else if (data.diagnostics?.last_disconnect_code === 401 || data.diagnostics?.last_disconnect_reason === 'Logged out') {
-          setStatus('logged_out');
-        } else if (data.diagnostics?.reconnect_attempts > 0) {
-          setStatus('reconnecting');
-        } else if (data.isConnecting) {
-          setStatus('connecting');
+        if (result.errorKind && result.errorMessage) {
+          setStatusError({ kind: result.errorKind, message: result.errorMessage });
+          if (result.health?.whatsappConnected) {
+            setStatus('connected');
+            setQrCode(null);
+            const healthPhone = extractConnectedUserPhone(result.health);
+            setConnectedUser((prev) => healthPhone || prev);
+          } else {
+            setStatus('connecting');
+            setConnectedUser(null);
+          }
         } else {
-          setStatus('connecting');
+          setStatusError(null);
+          applyStatusPayload(result.data);
         }
-      } else {
-        throw new Error('Not OK');
+        return;
       }
-    } catch (err) {
+
       setServerOnline(false);
-      
+      setStatusError(
+        result.errorMessage ? { kind: 'offline', message: result.errorMessage } : null
+      );
+
       if (!isRecoveringRef.current) {
         isRecoveringRef.current = true;
         const id = notify({
@@ -108,13 +135,14 @@ export const WhatsAppProvider: React.FC<React.PropsWithChildren> = ({ children }
           title: 'Connecting to WhatsApp',
           message: 'Waking up the WhatsApp service… This may take a few seconds.',
           duration: 0,
-          dismissible: false
+          dismissible: true,
         });
         notificationIdRef.current = id;
       }
-      
+
       scheduleStatusRetry();
     } finally {
+      clearTimeout(timeoutId);
       setIsLoading(false);
     }
   };
@@ -122,31 +150,51 @@ export const WhatsAppProvider: React.FC<React.PropsWithChildren> = ({ children }
   const handleManualConnect = async () => {
     setIsLoading(true);
     try {
-      const res = await fetch(`${activeBackendUrl}/api/whatsapp/connect`, { method: 'POST' });
-      if (res.ok) {
-        const data = await res.json();
+      const result = await connectWhatsAppWithAuth({
+        baseUrl: activeBackendUrl,
+        getAccessToken: () => getSupabaseAccessToken(),
+        authFetch: authenticatedFetch,
+        probeHealth: probeWhatsAppBackendHealth,
+      });
+
+      if (result.serverOnline) {
+        retryAttemptRef.current = 0;
+        clearRetryTimer();
         setServerOnline(true);
-        if (data.connected) {
-          setStatus('connected');
-          setConnectedUser(data.user);
-        } else if (data.qrCode) {
-          setStatus('qr_ready');
-          setQrCode(data.qrCode);
+        if (result.errorKind && result.errorMessage) {
+          setStatusError({ kind: result.errorKind, message: result.errorMessage });
+        } else {
+          setStatusError(null);
+          if (result.data?.connected || result.data?.qrCode) {
+            applyStatusPayload(result.data);
+          }
+          if (!result.data?.connected || !extractConnectedUserPhone(result.data)) {
+            await fetchStatus(true);
+          }
         }
+      } else {
+        setServerOnline(false);
+        setStatusError(
+          result.errorMessage ? { kind: 'offline', message: result.errorMessage } : null
+        );
+        scheduleStatusRetry();
       }
-    } catch {
-      setServerOnline(false);
-      scheduleStatusRetry();
     } finally {
       setIsLoading(false);
     }
   };
   
   const handleLogout = async () => {
-    if (!window.confirm('Are you sure you want to unlink your WhatsApp account?')) return;
+    const ok = await confirm({
+      title: 'Unlink WhatsApp',
+      message: 'Are you sure you want to unlink your WhatsApp account?',
+      confirmText: 'Unlink',
+      variant: 'danger',
+    });
+    if (!ok) return;
     setIsLoading(true);
     try {
-      const res = await fetch(`${activeBackendUrl}/api/whatsapp/logout`, { method: 'POST' });
+      const res = await authenticatedFetch(`${activeBackendUrl}/api/whatsapp/logout`, { method: 'POST' });
       if (res.ok) {
         setStatus('connecting');
         setConnectedUser(null);
@@ -185,6 +233,7 @@ export const WhatsAppProvider: React.FC<React.PropsWithChildren> = ({ children }
 
       socket.on('qr', (data: { qrCode: string }) => {
         setQrCode(data.qrCode);
+        setConnectedUser(null);
         setStatus('qr_ready');
         setIsLoading(false);
         setServerOnline(true);
@@ -192,16 +241,7 @@ export const WhatsAppProvider: React.FC<React.PropsWithChildren> = ({ children }
 
       socket.on('status', (data: { status: any; connected: boolean; user?: string; qrCode?: string }) => {
         setServerOnline(true);
-        if (data.connected) {
-          setStatus('connected');
-          setConnectedUser(data.user || 'Linked Owner Account');
-          setQrCode(null);
-        } else if (data.qrCode) {
-          setStatus('qr_ready');
-          setQrCode(data.qrCode);
-        } else if (data.status) {
-          setStatus(data.status);
-        }
+        applyStatusPayload(data);
         setIsLoading(false);
       });
     } catch {
@@ -225,6 +265,7 @@ export const WhatsAppProvider: React.FC<React.PropsWithChildren> = ({ children }
     connectedUser,
     qrCode,
     serverOnline,
+    statusError,
     isLoading,
     fetchStatus,
     handleManualConnect,

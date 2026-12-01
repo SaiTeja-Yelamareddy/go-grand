@@ -1,5 +1,5 @@
-import { useState, useEffect } from 'react';
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { useState, useEffect, useRef } from 'react';
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { ModeSelection } from './pages/ModeSelection';
 import { OwnerLogin } from './pages/OwnerLogin';
 import { StaffLogin } from './pages/StaffLogin';
@@ -13,31 +13,49 @@ import { TotalVehicles } from './components/TotalVehicles';
 import { OwnerProtectedRoute, StaffProtectedRoute } from './components/ProtectedRoute';
 import { initTheme } from './utils/themeStorage';
 
-import { syncJobsFromSupabase, syncDeletedJobsFromSupabase } from './utils/draftStorage';
+import { syncJobsFromSupabase } from './utils/draftStorage';
 import { getStaffProfiles } from './utils/staffStorage';
 import { syncServiceSectionsFromSupabase } from './utils/serviceStorage';
 import { syncCustomVehiclesFromSupabase } from './utils/vehicleStorage';
 import { syncUpiSettingsFromSupabase } from './utils/upiStorage';
 import { syncMessageTemplatesFromSupabase } from './utils/templateStorage';
-import { syncOwnerCredentialsFromSupabase } from './config/authConfig';
+import {
+  isOwnerAuthenticated,
+  isStaffAuthenticated,
+} from './config/authConfig';
 import { NotificationProvider } from './components/NotificationSystem';
 import { WhatsAppHealthCheck } from './components/WhatsAppHealthCheck';
+
+const AuthenticatedBackgroundSync: React.FC = () => {
+  const { pathname } = useLocation();
+  const hasSyncedDashboardRef = useRef(false);
+
+  useEffect(() => {
+    const isAuthenticated = isOwnerAuthenticated() || isStaffAuthenticated();
+    if (!isAuthenticated) {
+      hasSyncedDashboardRef.current = false;
+      return;
+    }
+    if (hasSyncedDashboardRef.current) return;
+    hasSyncedDashboardRef.current = true;
+
+    // Run heavy dashboard table syncs strictly after authentication so login pages never stall
+    syncJobsFromSupabase().catch(() => {});
+    getStaffProfiles().catch(() => {});
+    syncServiceSectionsFromSupabase().catch(() => {});
+    syncCustomVehiclesFromSupabase().catch(() => {});
+    syncUpiSettingsFromSupabase().catch(() => {});
+    syncMessageTemplatesFromSupabase().catch(() => {});
+  }, [pathname]);
+
+  return null;
+};
 
 export function App() {
   const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
 
   useEffect(() => {
     initTheme();
-
-    // Background sync data from Supabase
-    syncJobsFromSupabase().catch(() => {});
-    syncDeletedJobsFromSupabase().catch(() => {});
-    getStaffProfiles().catch(() => {});
-    syncServiceSectionsFromSupabase().catch(() => {});
-    syncCustomVehiclesFromSupabase().catch(() => {});
-    syncUpiSettingsFromSupabase().catch(() => {});
-    syncMessageTemplatesFromSupabase().catch(() => {});
-    syncOwnerCredentialsFromSupabase().catch(() => {});
 
     const handleBeforeInstallPrompt = (e: Event) => {
       e.preventDefault();
@@ -163,6 +181,7 @@ export function App() {
     <NotificationProvider>
       <WhatsAppHealthCheck />
       <BrowserRouter>
+      <AuthenticatedBackgroundSync />
       <Routes>
         {/* Mode Selection */}
         <Route path="/" element={<ModeSelection />} />

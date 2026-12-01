@@ -61,7 +61,7 @@ export const WhatsAppHealthCheck: React.FC = () => {
             title: 'Waking Server',
             message: 'Starting cloud services in the background... This may take a minute.',
             duration: 0,
-            dismissible: false
+            dismissible: true
           });
         }
 

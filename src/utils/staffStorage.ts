@@ -1,6 +1,12 @@
 import bcrypt from 'bcryptjs';
 import { supabase, isSupabaseConfigured } from '../config/supabaseClient';
-import { isOwnerAuthenticated } from '../config/authConfig';
+import { getWhatsAppBackendUrl } from '../config/apiConfig';
+import {
+  isOwnerAuthenticated,
+  logoutAll,
+  trackPendingSessionSet,
+  waitForPendingSignOut,
+} from '../config/authConfig';
 
 export interface StaffProfile {
   id: string;
@@ -104,40 +110,73 @@ export function saveLocalStaffProfiles(profiles: StaffProfile[]): void {
   localStorage.setItem(LOCAL_STAFF_KEY, JSON.stringify(profiles));
 }
 
-// Fetch staff profiles (from Supabase if configured, otherwise localStorage)
-export async function getStaffProfiles(): Promise<StaffProfile[]> {
-  const localList = getLocalStaffProfiles();
+const STAFF_QUERY_TIMEOUT_MS = 4500;
+let pendingStaffProfilesFetch: Promise<StaffProfile[]> | null = null;
 
-  if (isSupabaseConfigured() && supabase) {
-    try {
-      const { data, error } = await supabase
-        .from('staff_profiles')
-        .select('*')
-        .order('created_at', { ascending: true });
-
-      if (!error && Array.isArray(data)) {
-        const remoteProfiles = data.map((remote: any) => ({
-          id: String(remote.id || ''),
-          user_id: remote.user_id,
-          staff_name: String(remote.staff_name || ''),
-          phone_number: String(remote.phone_number || ''),
-          password_hash: String(remote.password_hash || ''),
-          role: remote.role || 'STAFF',
-          active: remote.active !== undefined ? Boolean(remote.active) : true,
-          created_at: remote.created_at || new Date().toISOString(),
-          updated_at: remote.updated_at || new Date().toISOString(),
-        }));
-
-        // Always overwrite local with fresh database state
-        saveLocalStaffProfiles(remoteProfiles);
-        return remoteProfiles;
+function withStaffTimeout<T>(promise: PromiseLike<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+    Promise.resolve(promise).then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
       }
-    } catch (err) {
-      console.warn('Supabase fetch failed, using local staff profiles:', err);
-    }
-  }
+    );
+  });
+}
 
-  return localList;
+// Fetch staff profiles (from Supabase if configured, otherwise localStorage; deduplicated & bounded)
+export async function getStaffProfiles(): Promise<StaffProfile[]> {
+  if (pendingStaffProfilesFetch) return pendingStaffProfilesFetch;
+
+  pendingStaffProfilesFetch = (async () => {
+    const localList = getLocalStaffProfiles();
+
+    if (isSupabaseConfigured() && supabase) {
+      try {
+        const { data, error } = await withStaffTimeout(
+          supabase
+            .from('staff_profiles')
+            .select('id,user_id,staff_name,phone_number,password_hash,role,active,created_at,updated_at')
+            .order('created_at', { ascending: true }),
+          STAFF_QUERY_TIMEOUT_MS,
+          'getStaffProfiles'
+        );
+
+        if (!error && Array.isArray(data)) {
+          const remoteProfiles = data.map((remote: any) => ({
+            id: String(remote.id || ''),
+            user_id: remote.user_id,
+            staff_name: String(remote.staff_name || ''),
+            phone_number: String(remote.phone_number || ''),
+            password_hash: String(remote.password_hash || ''),
+            role: remote.role || 'STAFF',
+            active: remote.active !== undefined ? Boolean(remote.active) : true,
+            created_at: remote.created_at || new Date().toISOString(),
+            updated_at: remote.updated_at || new Date().toISOString(),
+          }));
+
+          // Always overwrite local with fresh database state
+          saveLocalStaffProfiles(remoteProfiles);
+          return remoteProfiles;
+        }
+      } catch (err) {
+        console.warn('Supabase fetch failed, using local staff profiles:', err);
+      }
+    }
+
+    return localList;
+  })();
+
+  try {
+    return await pendingStaffProfilesFetch;
+  } finally {
+    pendingStaffProfilesFetch = null;
+  }
 }
 
 export function getStaffProfilesSync(): StaffProfile[] {
@@ -343,9 +382,34 @@ export async function deleteStaffProfile(id: string): Promise<boolean> {
   return true;
 }
 
+async function requestBackendStaffLogin(
+  rawInput: string,
+  plainPassword: string
+): Promise<{ ok: boolean; status: number; data: any }> {
+  const backendUrl = getWhatsAppBackendUrl();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 35000);
+  try {
+    const res = await fetch(`${backendUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
+      body: JSON.stringify({
+        mode: 'staff',
+        identifier: rawInput,
+        password: plainPassword,
+      }),
+    });
+    const data = await res.json().catch(() => null);
+    return { ok: res.ok, status: res.status, data };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
- * Authenticate staff member across ANY phone / device via Cloud DB.
- * Uses generic non-enumerating error messages to protect user privacy.
+ * Authenticate staff member via cached bcrypt fast-path + background /api/auth/login JWT,
+ * falling back synchronously to /api/auth/login on new devices or cache misses.
  */
 export async function authenticateStaff(
   phoneOrUsername: string,
@@ -354,89 +418,24 @@ export async function authenticateStaff(
   const GENERIC_ERROR = 'Invalid username/phone or password.';
 
   const rawInput = phoneOrUsername.trim();
-  const cleanDigits = rawInput.replace(/\D/g, '');
-  const trimmedInput = rawInput.toLowerCase();
-
   if (!rawInput || !plainPassword) {
     return { success: false, error: GENERIC_ERROR };
   }
 
-  // 1. Direct Cloud DB authentication
-  if (isSupabaseConfigured() && supabase) {
-    try {
-      const conditions: string[] = [
-        `phone_number.ilike.%${trimmedInput}%`,
-        `staff_name.ilike.%${trimmedInput}%`,
-      ];
-      if (cleanDigits && cleanDigits.length >= 4) {
-        conditions.push(`phone_number.ilike.%${cleanDigits}%`);
-      }
-
-      const { data, error } = await supabase
-        .from('staff_profiles')
-        .select('*')
-        .or(conditions.join(','))
-        .limit(10);
-
-      if (!error && Array.isArray(data) && data.length > 0) {
-        const matched = data.find((row: any) => {
-          const rPhone = String(row.phone_number || '').toLowerCase().trim();
-          const rDigits = rPhone.replace(/\D/g, '');
-          const rName = String(row.staff_name || '').toLowerCase().trim();
-          return (
-            rPhone === trimmedInput ||
-            rName === trimmedInput ||
-            (cleanDigits && rDigits && rDigits === cleanDigits) ||
-            (cleanDigits.length === 10 && rDigits.endsWith(cleanDigits))
-          );
-        });
-
-        if (matched) {
-          const staff: StaffProfile = {
-            id: String(matched.id || ''),
-            user_id: matched.user_id,
-            staff_name: String(matched.staff_name || ''),
-            phone_number: String(matched.phone_number || ''),
-            password_hash: String(matched.password_hash || ''),
-            role: matched.role || 'STAFF',
-            active: matched.active !== undefined ? Boolean(matched.active) : true,
-            created_at: matched.created_at || new Date().toISOString(),
-            updated_at: matched.updated_at || new Date().toISOString(),
-          };
-
-          if (!staff.active) {
-            return { success: false, error: 'Your staff account has been disabled. Please contact the Owner.' };
-          }
-
-          const { valid, needsUpgrade } = await verifyPassword(plainPassword, staff.password_hash);
-          if (valid) {
-            // Auto-upgrade legacy hash to bcrypt in background
-            if (needsUpgrade) {
-              updateStaffProfile(staff.id, { password: plainPassword }).catch(() => {});
-            }
-
-            const localList = getLocalStaffProfiles();
-            if (!localList.some((s) => s.id === staff.id)) {
-              saveLocalStaffProfiles([...localList, staff]);
-            }
-            return { success: true, staff };
-          }
-
-          return { success: false, error: GENERIC_ERROR };
-        }
-      }
-    } catch (err) {
-      console.warn('Supabase auth query failed, using local store:', err);
-    }
+  if (!isSupabaseConfigured() || !supabase) {
+    return {
+      success: false,
+      error: 'Supabase Auth client is not configured.',
+    };
   }
 
-  // 2. Local storage fallback
-  const allStaff = getLocalStaffProfiles();
-  const found = allStaff.find((s) => {
+  // Fast path: check locally cached staff profile hash (~80ms) while acquiring real Supabase JWT in background
+  const trimmedInput = rawInput.toLowerCase();
+  const cleanDigits = rawInput.replace(/\D/g, '');
+  const cachedStaff = getLocalStaffProfiles().find((s) => {
     const sPhone = s.phone_number.toLowerCase().trim();
     const sDigits = sPhone.replace(/\D/g, '');
     const sName = s.staff_name.toLowerCase().trim();
-
     return (
       sPhone === trimmedInput ||
       sName === trimmedInput ||
@@ -445,23 +444,69 @@ export async function authenticateStaff(
     );
   });
 
-  if (!found) {
-    return { success: false, error: GENERIC_ERROR };
-  }
-
-  if (!found.active) {
-    return { success: false, error: 'Your staff account has been disabled. Please contact the Owner.' };
-  }
-
-  const { valid, needsUpgrade } = await verifyPassword(plainPassword, found.password_hash);
-  if (valid) {
-    if (needsUpgrade) {
-      updateStaffProfile(found.id, { password: plainPassword }).catch(() => {});
+  if (cachedStaff && cachedStaff.active && cachedStaff.password_hash) {
+    const { valid } = await verifyPassword(plainPassword, cachedStaff.password_hash);
+    if (valid) {
+      const bgJwtTask = (async () => {
+        await waitForPendingSignOut();
+        const { ok, status, data } = await requestBackendStaffLogin(rawInput, plainPassword);
+        if (status === 401 || status === 403 || !ok) {
+          await logoutAll();
+          return;
+        }
+        if (data?.success && data?.session?.access_token && data?.session?.refresh_token) {
+          await supabase.auth.setSession({
+            access_token: data.session.access_token,
+            refresh_token: data.session.refresh_token,
+          });
+        }
+      })().catch((err) => {
+        console.warn('Background staff JWT acquisition warning:', err?.message || err);
+      });
+      trackPendingSessionSet(bgJwtTask);
+      return { success: true, staff: cachedStaff };
     }
-    return { success: true, staff: found };
   }
 
-  return { success: false, error: GENERIC_ERROR };
+  const { ok, data } = await requestBackendStaffLogin(rawInput, plainPassword);
+  if (!ok || !data?.success || !data?.session?.access_token || !data?.session?.refresh_token || !data?.staff) {
+    return {
+      success: false,
+      error: data?.error || GENERIC_ERROR,
+    };
+  }
+
+  await waitForPendingSignOut();
+
+  const setSessionPromise = supabase.auth
+    .setSession({
+      access_token: data.session.access_token,
+      refresh_token: data.session.refresh_token,
+    })
+    .then(({ error: sessionErr }) => {
+      if (sessionErr) {
+        console.warn('Background Supabase setSession warning:', sessionErr.message);
+      }
+    });
+  trackPendingSessionSet(setSessionPromise);
+
+  const staff: StaffProfile = {
+    id: String(data.staff.id || ''),
+    user_id: data.staff.user_id,
+    staff_name: String(data.staff.staff_name || ''),
+    phone_number: String(data.staff.phone_number || ''),
+    password_hash: '',
+    role: data.staff.role === 'OWNER' ? 'OWNER' : 'STAFF',
+    active: data.staff.active !== undefined ? Boolean(data.staff.active) : true,
+    created_at: data.staff.created_at || new Date().toISOString(),
+    updated_at: data.staff.updated_at || new Date().toISOString(),
+  };
+
+  const localList = getLocalStaffProfiles();
+  if (!localList.some((s) => s.id === staff.id)) {
+    saveLocalStaffProfiles([...localList, staff]);
+  }
+  return { success: true, staff };
 }
 
 // ==========================================

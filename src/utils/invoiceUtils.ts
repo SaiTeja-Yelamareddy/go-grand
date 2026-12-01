@@ -1,6 +1,7 @@
 import { type JobRecord } from './draftStorage';
 import { getStoredUpiId, getUpiEnabled } from './upiStorage';
 import { getWhatsAppBackendUrl } from '../config/apiConfig';
+import { authenticatedFetch } from '../config/authConfig';
 import {
   getMessageTemplates,
   renderTemplate,
@@ -147,7 +148,7 @@ export async function safeWhatsAppFetch(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(url, { ...options, signal: controller.signal });
+    const res = await authenticatedFetch(url, { ...options, signal: controller.signal });
     clearTimeout(timer);
 
     let data: any = null;
@@ -162,6 +163,9 @@ export async function safeWhatsAppFetch(
     return { ok: res.ok, status: res.status, data };
   } catch (err: any) {
     clearTimeout(timer);
+    if (err instanceof Error && err.message.startsWith('Unauthorized:')) {
+      return { ok: false, status: 401, data: { error: err.message } };
+    }
     const isTimeout =
       err?.name === 'AbortError' ||
       String(err).includes('abort') ||
@@ -217,7 +221,21 @@ export function interpretSendResponse(fetchResult: {
     };
   }
 
-  // 4. HTTP 400 or another confirmed message rejection (client error / invalid parameters / rejected)
+  // 4. HTTP 401/403 authentication or authorization failure (do not retry indefinitely)
+  if (status === 401 || status === 403) {
+    return {
+      success: false,
+      status: 'failed',
+      method: 'backend',
+      error:
+        data?.error ||
+        (status === 401
+          ? 'Unauthorized: Your session has expired. Please log in again.'
+          : 'Forbidden: You are not authorized to send WhatsApp messages.'),
+    };
+  }
+
+  // 5. HTTP 400 or another confirmed message rejection (client error / invalid parameters / rejected)
   if (status === 400 || status === 422 || (data?.status === 'failed' && status < 500)) {
     return {
       success: false,
@@ -355,7 +373,7 @@ export async function sendWhatsAppBillViaBackend(
 ): Promise<WhatsAppSendResult> {
   const backendUrl = getWhatsAppBackendUrl();
   try {
-    const statusRes = await fetch(`${backendUrl}/api/whatsapp/status`).catch(() => null);
+    const statusRes = await authenticatedFetch(`${backendUrl}/api/whatsapp/status`).catch(() => null);
     if (statusRes && statusRes.ok) {
       const statusData = await statusRes.json().catch(() => null);
       if (statusData && !statusData.connected) {
@@ -449,7 +467,7 @@ export async function sendWhatsAppMessageViaBackend(
 ): Promise<WhatsAppSendResult> {
   const backendUrl = getWhatsAppBackendUrl();
   try {
-    const statusRes = await fetch(`${backendUrl}/api/whatsapp/status`).catch(() => null);
+    const statusRes = await authenticatedFetch(`${backendUrl}/api/whatsapp/status`).catch(() => null);
     if (statusRes && statusRes.ok) {
       const statusData = await statusRes.json().catch(() => null);
       if (statusData && !statusData.connected) {
@@ -509,7 +527,7 @@ export async function sendVehicleReadyWhatsAppViaBackend(
 ): Promise<WhatsAppSendResult> {
   const backendUrl = getWhatsAppBackendUrl();
   try {
-    const statusRes = await fetch(`${backendUrl}/api/whatsapp/status`).catch(() => null);
+    const statusRes = await authenticatedFetch(`${backendUrl}/api/whatsapp/status`).catch(() => null);
     if (statusRes && statusRes.ok) {
       const statusData = await statusRes.json().catch(() => null);
       if (statusData && !statusData.connected) {
@@ -650,7 +668,7 @@ export async function sendPromotionalWhatsAppViaBackend(
 ): Promise<WhatsAppSendResult> {
   const backendUrl = getWhatsAppBackendUrl();
   try {
-    const statusRes = await fetch(`${backendUrl}/api/whatsapp/status`).catch(() => null);
+    const statusRes = await authenticatedFetch(`${backendUrl}/api/whatsapp/status`).catch(() => null);
     if (statusRes && statusRes.ok) {
       const statusData = await statusRes.json().catch(() => null);
       if (statusData && !statusData.connected) {

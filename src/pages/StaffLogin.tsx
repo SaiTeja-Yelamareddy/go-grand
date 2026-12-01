@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Eye, EyeOff, ArrowLeft, AlertCircle, UserCheck } from 'lucide-react';
 import { authenticateStaff } from '../utils/staffStorage';
 import { setCurrentStaff } from '../config/authConfig';
+import { prewarmRenderServer } from '../config/apiConfig';
 import { checkRateLimit, recordFailedAttempt, resetRateLimit } from '../utils/rateLimiter';
 import { ThemeToggle } from '../components/ThemeToggle';
 
@@ -14,9 +15,15 @@ export const StaffLogin: React.FC = () => {
   const [showPassword, setShowPassword] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [loading, setLoading] = useState(false);
+  const submittingRef = useRef(false);
+
+  useEffect(() => {
+    prewarmRenderServer();
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingRef.current) return;
     setErrorMsg('');
 
     // Check rate limit threshold before processing
@@ -31,12 +38,13 @@ export const StaffLogin: React.FC = () => {
       return;
     }
 
+    submittingRef.current = true;
     setLoading(true);
     try {
       const res = await authenticateStaff(usernameOrPhone, password);
       if (res.success && res.staff) {
         resetRateLimit('staff_login');
-        setCurrentStaff(res.staff);
+        setCurrentStaff(res.staff, { supabaseAuthLinked: true });
         navigate('/staff');
       } else {
         const afterFail = recordFailedAttempt('staff_login', 5, 60);
@@ -49,6 +57,7 @@ export const StaffLogin: React.FC = () => {
     } catch {
       setErrorMsg('Login failed. Please check your connection.');
     } finally {
+      submittingRef.current = false;
       setLoading(false);
     }
   };
